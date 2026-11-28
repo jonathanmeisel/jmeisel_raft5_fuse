@@ -30,7 +30,7 @@ use crate::generation::{
 };
 use crate::paths::{PathMatches, Paths, word_weights};
 use crate::query::Vocabulary;
-use crate::rank::{Ranking, Spread, merge};
+use crate::rank::{Grades, Ranking, Spread, merge_graded};
 use crate::record::DocKind;
 use crate::view::{
     Cutoff, Hit, IMAGE_MARGIN, IMAGE_Z, MEANING_MARGIN, MEANING_Z, MIN_IMAGE_SIMILARITY,
@@ -647,6 +647,8 @@ pub struct Found {
     keyword: bool,
     /// The chunk that matched by meaning, if one did.
     chunk: Option<usize>,
+    /// How its score was made.
+    pub grades: Grades,
 }
 
 type Key = (usize, At);
@@ -970,15 +972,31 @@ pub fn search(
     ];
     let by_keyword: HashSet<Key> = keyword.iter().map(|k| k.0).collect();
     let by_meaning: HashMap<Key, usize> = meaning.iter().map(|m| (m.0, m.1)).collect();
-    let mut found: Vec<Found> = merge(&lists, ranking.bonus, ranking.keep)
+    let meaning_score: HashMap<Key, f32> = meaning.iter().map(|m| (m.0, m.2)).collect();
+    let photo_score: HashMap<Key, f32> = shown.iter().map(|s| (s.0, s.1)).collect();
+    let mut found: Vec<Found> = merge_graded(&lists, ranking.bonus, ranking.keep)
         .into_iter()
         .take(limit)
-        .map(|((index, at), score)| Found {
-            index,
-            at,
-            score,
-            keyword: by_keyword.contains(&(index, at)),
-            chunk: by_meaning.get(&(index, at)).copied(),
+        .map(|((index, at), score, g)| {
+            let key = (index, at);
+            let excess = |spread: Option<&Spread>, scores: &HashMap<Key, f32>| {
+                Some(spread?.excess(*scores.get(&key)?))
+            };
+            Found {
+                index,
+                at,
+                score,
+                keyword: by_keyword.contains(&key),
+                chunk: by_meaning.get(&key).copied(),
+                grades: Grades {
+                    path: g[0],
+                    keyword: g[1],
+                    meaning: g[2],
+                    photo: g[3],
+                    meaning_excess: excess(meaning_spread.as_ref(), &meaning_score),
+                    photo_excess: excess(shown_spread.as_ref(), &photo_score),
+                },
+            }
         })
         .collect();
     if let Some(sort) = sort {
@@ -1040,6 +1058,7 @@ impl Found {
             score: 1.0,
             keyword: false,
             chunk: None,
+            grades: Grades::default(),
         }
     }
 }
@@ -1094,6 +1113,7 @@ pub fn hits(
                             .unwrap_or_default(),
                         score: f.score,
                         thumb: r.extra.thumb.clone(),
+                        grades: Some(f.grades),
                     }
                 }
                 At::Generation(n) => {
@@ -1134,6 +1154,7 @@ pub fn hits(
                         preview,
                         score: f.score,
                         thumb: r.thumb.clone(),
+                        grades: Some(f.grades),
                     }
                 }
             };

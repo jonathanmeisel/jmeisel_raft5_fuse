@@ -118,6 +118,8 @@ pub struct Hit {
     pub score: f32,
     /// A photo's thumbnail, if it has one.
     pub thumb: Option<crate::record::Thumb>,
+    /// How its score was made, for explaining it.
+    pub grades: Option<crate::rank::Grades>,
 }
 
 /// How big a view is (`View::stats`).

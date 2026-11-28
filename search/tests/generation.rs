@@ -525,3 +525,39 @@ fn a_narrow_filter_probes_more_clusters_to_find_its_files() {
         full.len()
     );
 }
+
+#[test]
+fn each_result_says_how_its_score_was_made() {
+    let records: Vec<Record> = (1..=120)
+        .map(|i| record(i, 10, i as usize % TOPICS.len(), ""))
+        .collect();
+    let (index, all) = indexed(&records, Vec::new(), config(50, 4));
+    let q = vector(0, 3);
+    let ranking = Ranking::default();
+    let hits = index::search_all(
+        &[index.source()],
+        "kayak",
+        Some(&QueryVector {
+            model: TEXT_MODEL,
+            values: &q,
+        }),
+        None,
+        20,
+        &ranking,
+        None,
+        |_, id| all.get(&id).cloned(),
+    );
+    assert!(!hits.is_empty());
+    for (_, h) in hits {
+        let g = h.grades.expect("grades");
+        let sum = g.path * ranking.weight_path
+            + g.keyword * ranking.weight_keyword
+            + g.meaning * ranking.weight_meaning
+            + g.photo * ranking.weight_photo;
+        assert!(sum <= h.score + 1e-5, "{g:?} vs {}", h.score);
+        assert!(g.keyword > 0.0 || g.meaning > 0.0, "{g:?}");
+        if g.meaning > 0.0 {
+            assert!(g.meaning_excess.is_some(), "{g:?}");
+        }
+    }
+}

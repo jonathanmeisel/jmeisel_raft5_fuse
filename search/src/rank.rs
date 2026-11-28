@@ -206,33 +206,91 @@ pub fn merge<T: Clone + Eq + Hash>(
     bonus: f32,
     keep: f32,
 ) -> Vec<(T, f32)> {
-    let mut scores: HashMap<T, (f32, usize, usize)> = HashMap::new();
+    merge_graded(lists, bonus, keep)
+        .into_iter()
+        .map(|(item, s, _)| (item, s))
+        .collect()
+}
+
+/// `merge`, with each item's grade in each list (0 where it isn't in
+/// one), in the order of `lists`: what `raft5fs search --explain` shows.
+pub fn merge_graded<T: Clone + Eq + Hash>(
+    lists: &[(f32, Vec<(T, f32)>)],
+    bonus: f32,
+    keep: f32,
+) -> Vec<(T, f32, Vec<f32>)> {
+    struct Slot {
+        sum: f32,
+        lists: usize,
+        seen: usize,
+        grades: Vec<f32>,
+    }
+    let mut scores: HashMap<T, Slot> = HashMap::new();
     let mut order = 0;
-    for (weight, list) in lists {
+    for (n, (weight, list)) in lists.iter().enumerate() {
         for (item, s) in list {
             let slot = scores.entry(item.clone()).or_insert_with(|| {
                 order += 1;
-                (0.0, 0, order)
+                Slot {
+                    sum: 0.0,
+                    lists: 0,
+                    seen: order,
+                    grades: vec![0.0; lists.len()],
+                }
             });
-            slot.0 += weight * s;
-            slot.1 += 1;
+            slot.sum += weight * s;
+            slot.lists += 1;
+            slot.grades[n] = *s;
         }
     }
-    let mut out: Vec<(T, f32, usize)> = scores
+    let mut out: Vec<(T, f32, usize, Vec<f32>)> = scores
         .into_iter()
-        .map(|(item, (s, lists, seen))| (item, s + bonus * lists.saturating_sub(1) as f32, seen))
+        .map(|(item, s)| {
+            let total = s.sum + bonus * s.lists.saturating_sub(1) as f32;
+            (item, total, s.seen, s.grades)
+        })
         .collect();
     out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
     let best = out.first().map_or(0.0, |o| o.1);
     out.into_iter()
         .take_while(|o| o.1 >= best * keep)
-        .map(|(item, s, _)| (item, s))
+        .map(|(item, s, _, g)| (item, s, g))
         .collect()
+}
+
+/// How a result's score was made: its grade (0–1) in each list, and for
+/// meaning and photos how many standard deviations it stands above the
+/// luck of the best unrelated file (`Spread::excess`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Grades {
+    pub path: f32,
+    pub keyword: f32,
+    pub meaning: f32,
+    pub photo: f32,
+    pub meaning_excess: Option<f32>,
+    pub photo_excess: Option<f32>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graded_items_keep_each_lists_grade() {
+        let lists = [
+            (1.0, vec![("a", 0.9), ("b", 0.8)]),
+            (0.5, vec![("b", 0.6), ("c", 1.0)]),
+        ];
+        let merged = merge_graded(&lists, 0.0, 0.0);
+        for (item, score, grades) in &merged {
+            let sum: f32 = grades.iter().zip(&lists).map(|(g, l)| g * l.0).sum();
+            assert!((sum - score).abs() < 1e-6, "{item}: {grades:?} vs {score}");
+        }
+        let b = merged.iter().find(|m| m.0 == "b").unwrap();
+        assert_eq!(b.2, [0.8, 0.6]);
+        let plain: Vec<(&str, f32)> = merged.iter().map(|m| (m.0, m.1)).collect();
+        assert_eq!(merge(&lists, 0.0, 0.0), plain);
+    }
 
     #[test]
     fn an_item_in_both_lists_beats_one_on_top_of_one() {

@@ -1936,6 +1936,9 @@ test("photos are found by where and when they were taken, and rides by where the
   expect(shown).toContain("Place: Lisbon, Lisbon, Lisboa, Portugal (PT)");
   expect(shown).toContain("Camera: Apple iPhone 13");
   expect(shown).toContain("Taken: 2024-06-12 09:15 UTC");
+  // And how a result's score was made.
+  const explained = cli("ned", ["search", "--explain", "lisbon"]);
+  expect(explained).toMatch(/score \d\.\d{3} = names /);
 
   // Plain English is read as filters, shown as chips that turn off.
   const lisbon = await search(page, "photos from lisbon");

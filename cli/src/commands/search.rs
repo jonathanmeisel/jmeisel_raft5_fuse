@@ -72,6 +72,11 @@ pub struct SearchArgs {
     /// `Filters:` line shows it). May be given more than once.
     #[arg(long = "without", value_name = "ID")]
     pub without: Vec<String>,
+    /// Under each result, show how its score was made: its grade in each
+    /// list (file names, keywords, meaning, what a photo shows), and for
+    /// meaning and photos how far it stands above chance.
+    #[arg(long)]
+    pub explain: bool,
     /// Search only these volumes, as your root shows them. By default,
     /// every volume you can read that has an index.
     #[arg(long = "in", value_name = "VOLUME")]
@@ -390,6 +395,30 @@ pub fn index(connect: &ConnectArgs, args: IndexArgs) -> Outcome {
     Ok(if failed { 2 } else { 0 })
 }
 
+/// How a result's score was made, in one line: each list's grade times
+/// its weight, and for meaning and photos the standard deviations above
+/// the luck of the best unrelated file.
+fn explain(score: f32, g: &raft5fs_search::rank::Grades) -> String {
+    let r = raft5fs_search::rank::Ranking::default();
+    let z = |e: Option<f32>| {
+        e.map(|e| format!(" (z {e:+.2} above luck)"))
+            .unwrap_or_default()
+    };
+    format!(
+        "score {score:.3} = names {:.2}×{} + keywords {:.2}×{} + meaning {:.2}×{}{} + photo {:.2}×{}{}",
+        g.path,
+        r.weight_path,
+        g.keyword,
+        r.weight_keyword,
+        g.meaning,
+        r.weight_meaning,
+        z(g.meaning_excess),
+        g.photo,
+        r.weight_photo,
+        z(g.photo_excess),
+    )
+}
+
 /// Whether the volume at `label` is volume or group `name`.
 fn in_volume(label: &str, name: &str) -> bool {
     label.eq_ignore_ascii_case(name)
@@ -589,6 +618,11 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
         println!("/{label}/{}", hit.path);
         if !hit.preview.is_empty() {
             println!("    {}", hit.preview);
+        }
+        if args.explain
+            && let Some(g) = &hit.grades
+        {
+            println!("    {}", explain(hit.score, g));
         }
     }
     Ok(0)
