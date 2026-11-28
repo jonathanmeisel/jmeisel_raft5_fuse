@@ -137,7 +137,7 @@
     "minCoverage": 0.0,
     "keywordMargin": 0.0,
     "coveragePower": 2.0,
-    "zLowMeaning": -2.0,
+    "zLowMeaning": -1.0,
     "zSpanMeaning": 3.0,
     "zLowPhoto": -2.0,
     "zSpanPhoto": 3.0,

@@ -78,14 +78,16 @@ pub fn score(results: &BTreeMap<String, Totals>) -> f64 {
 pub const WRONG_KIND: f64 = 0.05;
 
 /// The lowest nDCG@10 a set may have:
-/// - MIRACL's: what ranking by rank order (reciprocal rank fusion) scores
-///   on the corpus, less 0.01;
+/// - MIRACL's: what the chosen meaning floor (zLowMeaning −1) scores,
+///   less 0.01. That floor keeps text that is only the best of an
+///   unrelated lot out of photo searches, at a cost to Spanish (0.06)
+///   that was chosen, so tuning mustn't undo it to win Spanish back;
 /// - places and paths: what score-aware ranking first reached, less 0.01;
 /// - GPS tracks: what the ranking before this tuning scored, less 0.02.
 pub const FLOORS: [(&str, f64); 6] = [
-    ("miracl-en", 0.789),
-    ("miracl-es", 0.776),
-    ("miracl-de", 0.708),
+    ("miracl-en", 0.778),
+    ("miracl-es", 0.709),
+    ("miracl-de", 0.709),
     ("place", 0.895),
     ("path", 0.97),
     ("track", 0.749),

@@ -1382,6 +1382,10 @@ owner:
 Search is out between steps 1 and 3, until the first pass has written
 something. The first pass reads and embeds every file again.
 
+Why a result ranks where it does: raft5fs search --explain prints, under
+each result, its grade by file name, keywords, meaning and what a photo
+shows, and for meaning and photos how far it stands above chance.
+
 Upgrading to the version with filters. Its index files are in a newer
 format that older clients can't read, so update every native client and
 the web app together. Nothing needs deleting: the first pass of an
