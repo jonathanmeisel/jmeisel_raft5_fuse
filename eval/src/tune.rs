@@ -4,11 +4,11 @@
 //!
 //! - The score to raise weighs groups of query sets (`score`): nDCG@10
 //!   for MIRACL's (judged passages), MRR@10 for the rest (one answer
-//!   each), less a little for each wrong-kind result in the first 10
-//!   (photos for a text query, text for a photo query).
+//!   each), less `WRONG_KIND` for each wrong-kind result in the first 10
+//!   (photos for a text query, text or a GPS track for a photo query).
 //! - It searches the corpus split into several volumes, as the problem
 //!   it fixes (weak results across volumes) shows there.
-//! - It tunes on a sample of the queries, then reports all of them.
+//! - It tunes on every query, then reports them.
 
 use std::collections::BTreeMap;
 
@@ -20,18 +20,20 @@ use crate::{run_with, split};
 
 /// What one ranking scores: higher is better. Each group of query sets
 /// counts for a fixed share, so that the many photo sets don't outweigh
-/// text: text (MIRACL, nDCG@10) 40%, photos (XM3600, MRR@10) 30%, names
-/// and places (MRR@10) 15% each, less a little for each wrong-kind result
-/// in the first 10.
+/// text: text (MIRACL, nDCG@10) 35%, photos (XM3600, MRR@10) 30%, names
+/// and places (MRR@10) 12.5% each, GPS tracks (MRR@10) 10%, less
+/// `WRONG_KIND` for each wrong-kind result in the first 10.
 ///
-/// A ranking that loses text, place or path quality is not a choice: each
-/// set's nDCG@10 below its `FLOORS` costs five times the shortfall.
+/// A ranking that loses text, place, path or track quality is not a
+/// choice: each set's nDCG@10 below its `FLOORS` costs five times the
+/// shortfall.
 pub fn score(results: &BTreeMap<String, Totals>) -> f64 {
-    let groups: [(&str, f64); 4] = [
-        ("miracl", 0.4),
+    let groups: [(&str, f64); 5] = [
+        ("miracl", 0.35),
         ("xm-", 0.3),
-        ("path", 0.15),
-        ("place", 0.15),
+        ("path", 0.125),
+        ("place", 0.125),
+        ("track", 0.1),
     ];
     let shortfall: f64 = FLOORS
         .iter()
@@ -60,7 +62,7 @@ pub fn score(results: &BTreeMap<String, Totals>) -> f64 {
                     } else {
                         t.mrr10
                     };
-                    main / n - 0.01 * t.wrong_kind10 / n
+                    main / n - WRONG_KIND * t.wrong_kind10 / n
                 })
                 .sum::<f64>()
                 / sets.len() as f64;
@@ -70,16 +72,23 @@ pub fn score(results: &BTreeMap<String, Totals>) -> f64 {
     quality - 5.0 * shortfall
 }
 
+/// What each wrong-kind result in a query's first 10 costs. Large
+/// enough that a few of them outweigh a small gain in rank: a photo
+/// search that shows bike rides is worse than its MRR says.
+pub const WRONG_KIND: f64 = 0.05;
+
 /// The lowest nDCG@10 a set may have:
 /// - MIRACL's: what ranking by rank order (reciprocal rank fusion) scores
 ///   on the corpus, less 0.01;
-/// - places and paths: what score-aware ranking first reached, less 0.01.
-pub const FLOORS: [(&str, f64); 5] = [
+/// - places and paths: what score-aware ranking first reached, less 0.01;
+/// - GPS tracks: what the ranking before this tuning scored, less 0.02.
+pub const FLOORS: [(&str, f64); 6] = [
     ("miracl-en", 0.789),
     ("miracl-es", 0.776),
     ("miracl-de", 0.708),
     ("place", 0.895),
     ("path", 0.97),
+    ("track", 0.749),
 ];
 
 /// One part of the ranking: its name, the values tried, and how to set it.
