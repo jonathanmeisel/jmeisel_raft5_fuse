@@ -6,6 +6,9 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+# The GPS tracks (src/tracks.rs) are embedded with the real models, as the
+# corpus builder (examples/build_corpus.rs) embeds the rest.
+raft5fs-indexer = { workspace = true }
 raft5fs-search = { workspace = true }
 raft5fs-wire = { workspace = true }
 serde = { version = "1", features = ["derive"] }
@@ -13,9 +16,7 @@ serde_json = "1"
 sha2 = "0.10"
 ureq = "3"
 
-# The corpus builder (examples/build_corpus.rs) embeds with the real models.
 [dev-dependencies]
-raft5fs-indexer = { workspace = true }
 flate2 = "1"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }

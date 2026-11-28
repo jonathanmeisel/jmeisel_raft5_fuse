@@ -6,6 +6,8 @@
 //! - `--compare`: one volume and four, side by side.
 //! - `--limit N`: results per search (default 50, as the web app asks).
 //! - `--report FILE`: also write the measures as JSON.
+//! - `--no-tracks`: leave out the GPS tracks (`tracks`), which are
+//!   otherwise added to the corpus, with the `track` queries.
 //! - `--generation`: search generations built from the corpus, as clients
 //!   search a compacted index, not the plain view.
 //! - `recall` (first): result recall of clustered search, text and photos.
@@ -24,6 +26,7 @@ fn main() {
     let mut limit = 50;
     let mut report: Option<PathBuf> = None;
     let mut generation = false;
+    let mut tracks = true;
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|a| a == "parse").is_some() {
         let report = raft5fs_eval::parse::run(&raft5fs_eval::parse::pinned());
@@ -47,13 +50,18 @@ fn main() {
             "--limit" => limit = value().parse().unwrap_or_else(|_| fail("--limit N")),
             "--report" => report = Some(PathBuf::from(value())),
             "--generation" => generation = true,
+            "--no-tracks" => tracks = false,
             _ => fail(&format!("unknown argument {a}")),
         }
     }
     let path = corpus_path.unwrap_or_else(|| fetch().unwrap_or_else(|e| fail(&e)));
     let bytes = std::fs::read(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
-    let corpus =
+    let mut corpus =
         Corpus::decode(&bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+    if tracks {
+        let made = raft5fs_eval::tracks::load().unwrap_or_else(|e| fail(&format!("tracks: {e}")));
+        raft5fs_eval::tracks::add(&mut corpus, made);
+    }
     eprintln!(
         "{} files, {} queries; models {} and {}",
         corpus.records.len(),

@@ -11,6 +11,8 @@
 //!   only, and only the nearest clusters' vectors.
 //! - `parse`: how well plain English queries read as filters
 //!   (data/parse.json).
+//! - `tracks`: GPS rides, runs, hikes and walks added to the corpus, and
+//!   the `track` queries that ask for them.
 //! - `fetch`: the pinned corpus (data/corpus.json), downloaded once into
 //!   the cache and checked against its SHA-256.
 
@@ -18,6 +20,7 @@ pub mod corpus;
 pub mod metrics;
 pub mod parse;
 pub mod recall;
+pub mod tracks;
 pub mod tune;
 
 use std::collections::{BTreeMap, HashMap};
