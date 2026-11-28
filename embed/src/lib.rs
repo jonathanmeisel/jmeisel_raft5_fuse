@@ -7,6 +7,8 @@
 //!   (`Rows`), so the table needn't be in memory.
 //! - **`TextModel`** runs a BERT-family encoder (BERT, XLM-R, DistilBERT:
 //!   `encoder`), pooled and projected as `TextOptions` says.
+//! - **`Labeller`** labels each word of a query, from a text model's
+//!   hidden states part way up and its own copy of the top layers.
 //! - **`Vision`** (feature `vision`) is CLIP ViT-B/32's image side.
 //! - The same code builds for native clients and the browser, so both
 //!   give the same vectors; only the summation order of their SIMD
@@ -14,6 +16,7 @@
 
 mod encoder;
 mod gguf;
+mod labeller;
 mod q8;
 mod text;
 mod tokenize;
@@ -21,6 +24,7 @@ mod tokenize;
 mod vision;
 
 pub use gguf::Body;
+pub use labeller::{Labelled, Labeller};
 pub use q8::{GivenRows, NoRows, Rows, quantize_row, row_bytes};
 pub use text::{Pooling, TextModel, TextOptions};
 pub use tokenize::{Tokenizer, write_unigram, write_wordpiece};
