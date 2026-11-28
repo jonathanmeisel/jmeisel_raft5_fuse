@@ -1,0 +1,6 @@
+{
+ "about": "Real queries, written by the person who searches, before the labeller was trained: the test of how well queries are read that neither the rules nor the labeller were made from. Same form as parse.json. Empty until written.",
+ "now": "2026-11-28T12:00:00Z",
+ "vocabulary": {"places": [], "people": [], "cameras": [], "volumes": []},
+ "queries": []
+}

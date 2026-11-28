@@ -23,6 +23,7 @@
 //! 4. Drop filler words; the rest is the text.
 
 pub mod dates;
+pub mod labels;
 pub mod lexicon;
 pub mod suggest;
 

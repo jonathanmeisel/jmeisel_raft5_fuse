@@ -284,6 +284,14 @@ fn cell(lat: i32, lon: i32) -> (i32, i32) {
     (lat.div_euclid(CELL), lon.div_euclid(CELL))
 }
 
+/// The names in a places table (`Places::names`).
+#[derive(Debug, Clone, Default)]
+pub struct Names {
+    pub towns: Vec<String>,
+    pub regions: Vec<String>,
+    pub countries: Vec<String>,
+}
+
 /// The table, ready for lookups.
 pub struct Places {
     table: Table,
@@ -350,6 +358,30 @@ impl Places {
             }
         }
         best
+    }
+
+    /// Every name in the table: towns, regions (both their names) and
+    /// countries, each once, in the table's order.
+    pub fn names(&self) -> Names {
+        let mut regions: Vec<String> = Vec::new();
+        for r in &self.table.regions {
+            regions.push(r.name.clone());
+            if !r.local.is_empty() {
+                regions.push(r.local.clone());
+            }
+        }
+        regions.sort();
+        regions.dedup();
+        Names {
+            towns: self.table.towns.iter().map(|t| t.name.clone()).collect(),
+            regions,
+            countries: self
+                .table
+                .countries
+                .iter()
+                .map(|c| c.name.clone())
+                .collect(),
+        }
     }
 
     /// Where (`lat`, `lon`), in degrees, is.
