@@ -85,8 +85,10 @@ fn main() {
         ("MIN_COVERAGE", &["minCoverage"]),
         ("KEYWORD_MARGIN", &["keywordMargin"]),
         ("COVERAGE_POWER", &["coveragePower"]),
-        ("Z_LOW", &["zLow"]),
-        ("Z_SPAN", &["zSpan"]),
+        ("Z_LOW_MEANING", &["zLowMeaning"]),
+        ("Z_SPAN_MEANING", &["zSpanMeaning"]),
+        ("Z_LOW_PHOTO", &["zLowPhoto"]),
+        ("Z_SPAN_PHOTO", &["zSpanPhoto"]),
     ] {
         writeln!(out, "pub const RANKING_{name}: f32 = {:?};", f(path) as f32).unwrap();
     }

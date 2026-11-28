@@ -952,8 +952,12 @@ pub fn search(
             meaning
                 .iter()
                 .map(|m| {
-                    let g =
-                        Spread::grade(meaning_spread.as_ref(), m.2, ranking.z_low, ranking.z_span);
+                    let g = Spread::grade(
+                        meaning_spread.as_ref(),
+                        m.2,
+                        ranking.z_low_meaning,
+                        ranking.z_span_meaning,
+                    );
                     (m.0, g)
                 })
                 .collect(),
@@ -963,8 +967,12 @@ pub fn search(
             shown
                 .iter()
                 .map(|s| {
-                    let g =
-                        Spread::grade(shown_spread.as_ref(), s.1, ranking.z_low, ranking.z_span);
+                    let g = Spread::grade(
+                        shown_spread.as_ref(),
+                        s.1,
+                        ranking.z_low_photo,
+                        ranking.z_span_photo,
+                    );
                     (s.0, g)
                 })
                 .collect(),

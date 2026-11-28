@@ -111,10 +111,22 @@ fn tries() -> Vec<Try> {
         ("keyword_margin", vec![0.0, 0.1, 0.2, 0.35, 0.5], |r, v| {
             r.keyword_margin = v
         }),
-        ("z_low", vec![-2.0, -1.0, -0.5, 0.0, 0.5, 1.0], |r, v| {
-            r.z_low = v
+        (
+            "z_low_meaning",
+            vec![-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5],
+            |r, v| r.z_low_meaning = v,
+        ),
+        ("z_span_meaning", vec![1.0, 2.0, 3.0, 4.0, 6.0], |r, v| {
+            r.z_span_meaning = v
         }),
-        ("z_span", vec![1.0, 2.0, 3.0, 4.0, 6.0], |r, v| r.z_span = v),
+        (
+            "z_low_photo",
+            vec![-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5],
+            |r, v| r.z_low_photo = v,
+        ),
+        ("z_span_photo", vec![1.0, 2.0, 3.0, 4.0, 6.0], |r, v| {
+            r.z_span_photo = v
+        }),
     ]
 }
 

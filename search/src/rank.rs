@@ -27,7 +27,8 @@ use std::hash::Hash;
 use crate::vector::{
     RANKING_BONUS, RANKING_COVERAGE_POWER, RANKING_KEEP, RANKING_KEYWORD_MARGIN,
     RANKING_MIN_COVERAGE, RANKING_WEIGHT_KEYWORD, RANKING_WEIGHT_MEANING, RANKING_WEIGHT_PATH,
-    RANKING_WEIGHT_PHOTO, RANKING_Z_LOW, RANKING_Z_SPAN,
+    RANKING_WEIGHT_PHOTO, RANKING_Z_LOW_MEANING, RANKING_Z_LOW_PHOTO, RANKING_Z_SPAN_MEANING,
+    RANKING_Z_SPAN_PHOTO,
 };
 
 /// How results are ranked. `Default` is what data/models.json says;
@@ -48,11 +49,16 @@ pub struct Ranking {
     /// power, so a match on few of the query's words counts for little
     /// without being cut.
     pub coverage_power: f32,
-    /// A match by meaning or by what a photo shows grades 0 at this many
-    /// standard deviations above luck (`Spread::excess`)...
-    pub z_low: f32,
+    /// A match by meaning grades 0 at this many standard deviations above
+    /// luck (`Spread::excess`)...
+    pub z_low_meaning: f32,
     /// ... and 1 this many further.
-    pub z_span: f32,
+    pub z_span_meaning: f32,
+    /// The same for a match by what a photo shows. Apart from meaning's,
+    /// so text that is only the best of an unrelated lot can be held to
+    /// more than photos are.
+    pub z_low_photo: f32,
+    pub z_span_photo: f32,
 }
 
 impl Default for Ranking {
@@ -67,8 +73,10 @@ impl Default for Ranking {
             min_coverage: RANKING_MIN_COVERAGE,
             keyword_margin: RANKING_KEYWORD_MARGIN,
             coverage_power: RANKING_COVERAGE_POWER,
-            z_low: RANKING_Z_LOW,
-            z_span: RANKING_Z_SPAN,
+            z_low_meaning: RANKING_Z_LOW_MEANING,
+            z_span_meaning: RANKING_Z_SPAN_MEANING,
+            z_low_photo: RANKING_Z_LOW_PHOTO,
+            z_span_photo: RANKING_Z_SPAN_PHOTO,
         }
     }
 }
