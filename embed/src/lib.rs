@@ -20,6 +20,8 @@ mod labeller;
 mod q8;
 mod text;
 mod tokenize;
+#[cfg(all(feature = "train", not(target_arch = "wasm32")))]
+pub mod train;
 #[cfg(feature = "vision")]
 mod vision;
 
