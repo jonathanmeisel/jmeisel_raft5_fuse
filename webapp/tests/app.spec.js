@@ -1902,6 +1902,20 @@ test("photos are found by where and when they were taken, and rides by where the
   await expect(item(page, "coast.gpx")).toBeVisible(SLOW);
   await nativeIndex("ned", "trips");
 
+  // The details pane shows what the index holds for a file, reading the
+  // folder's index itself: no search has read it yet.
+  await item(page, "IMG_0412.jpg").click();
+  await page.getByRole("button", { name: /^Folder \(/ }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Show details" }).click();
+  const details = page.locator(".wx-filemanager .wx-content > .wx-info");
+  await expect(details).toContainText("Indexed as", SLOW);
+  await expect(details).toContainText("Photo (type:photo)");
+  await expect(details).toContainText("Lisbon, Lisbon, Lisboa, Portugal (PT)");
+  await expect(details).toContainText("Apple iPhone 13");
+  await page.screenshot({ path: new URL("../test-results/filter-chips/details.png", import.meta.url).pathname });
+  await page.getByRole("button", { name: /^Folder \(/ }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Show details" }).click();
+
   // A photo by its place and month, with its thumbnail.
   const photos = await searchUntil(page, "Lisbon 2024", "trips/IMG_0412.jpg");
   const photo = photos.getByRole("option").filter({ hasText: "trips/IMG_0412.jpg" });
@@ -1955,21 +1969,6 @@ test("photos are found by where and when they were taken, and rides by where the
   await expect(videos.getByRole("option")).toHaveCount(1, SLOW);
   await expect(videos.getByRole("option")).toContainText("trips/IMG_0413.MOV");
   await expect(videos.getByRole("option")).toContainText("2 min");
-
-  // The details pane shows what the index holds for a file, once this
-  // browser has read the folder's index (the searches above did).
-  await videos.getByRole("button", { name: "Close" }).click();
-  await item(page, "IMG_0412.jpg").click();
-  await page.getByRole("button", { name: /^Folder \(/ }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Show details" }).click();
-  const details = page.locator(".wx-filemanager .wx-content > .wx-info");
-  await expect(details).toContainText("Indexed as", SLOW);
-  await expect(details).toContainText("Photo (type:photo)");
-  await expect(details).toContainText("Lisbon, Lisbon, Lisboa, Portugal (PT)");
-  await expect(details).toContainText("Apple iPhone 13");
-  await page.screenshot({ path: new URL("../test-results/filter-chips/details.png", import.meta.url).pathname });
-  await page.getByRole("button", { name: /^Folder \(/ }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Show details" }).click();
 
   // Words no rule knows may suggest a type, with meaning: only applied
   // when tapped.
@@ -2044,8 +2043,19 @@ test("one bar: the folder menu sets the view, and a phone's tree button opens th
   await login(desk, "lux");
   await addFolder(desk, "trips");
   await open(desk, "trips");
+  await desk.locator("input[type=file]").setInputFiles([
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("packing list") },
+  ]);
+  await expect(item(desk, "notes.txt")).toBeVisible(SLOW);
   // SVAR's toolbar is gone: its controls are in the folder menu.
-  await expect(desk.locator(".wx-filemanager .wx-toolbar")).toBeHidden();
+  await expect(desk.locator(".wx-filemanager > .wx-toolbar")).toBeHidden();
+  // A tap beside the breadcrumbs goes nowhere (SVAR would take it for a
+  // folder called "body").
+  const crumbs = desk.locator(".wx-filemanager .wx-breadcrumbs").first();
+  const box = await crumbs.boundingBox();
+  await desk.mouse.click(box.x + box.width - 5, box.y + box.height / 2);
+  await expect(item(desk, "notes.txt")).toBeVisible();
+  expect(desk.url()).toMatch(/#\/trips$/);
   const folder = desk.getByRole("button", { name: /^Folder \(/ });
   // SVAR opens in Grid.
   await folder.click();
@@ -2056,6 +2066,10 @@ test("one bar: the folder menu sets the view, and a phone's tree button opens th
   await expect(desk.getByRole("menuitemradio", { name: "List" })).toHaveAttribute("aria-checked", "true");
   await desk.getByRole("menuitemcheckbox", { name: "Show details" }).click();
   await expect(desk.locator(".wx-filemanager .wx-content > .wx-info")).toBeVisible();
+  // Without a search first, details read the folder's index themselves:
+  // this one has none yet.
+  await item(desk, "notes.txt").click();
+  await expect(desk.locator(".wx-filemanager .wx-content > .wx-info")).toContainText("Not indexed yet", SLOW);
   await folder.click();
   await desk.getByRole("menuitemradio", { name: "Grid" }).click();
   await expect(desk.locator(".wx-filemanager .wx-cards").first()).toBeVisible();
@@ -2086,6 +2100,25 @@ test("one bar: the folder menu sets the view, and a phone's tree button opens th
   await phone.getByRole("button", { name: /^Folder \(/ }).click();
   await expect(phone.getByRole("menuitemradio", { name: "Grid" })).toBeVisible();
   await expect(phone.getByRole("menuitemcheckbox", { name: "Show details" })).toBeHidden();
+  await phone.keyboard.press("Escape");
+  // A file's details are a page of their own, with its name and a way
+  // back; Back goes back to the files too.
+  await open(phone, "trips");
+  const details = phone.locator(".wx-filemanager .wx-info-narrow");
+  await menu(phone, "notes.txt", "Preview");
+  await expect(details).toBeVisible();
+  await expect(details.getByText("notes.txt")).toBeVisible();
+  await phone.goBack();
+  await expect(details).toHaveCount(0);
+  await expect(item(phone, "notes.txt")).toBeVisible();
+  await menu(phone, "notes.txt", "Preview");
+  await details.locator(".wx-toolbar .wxi-close").click();
+  await expect(details).toHaveCount(0);
+  await expect(item(phone, "notes.txt")).toBeVisible();
+  // Closing it took its history entry with it: Back goes to the folder
+  // before.
+  await phone.goBack();
+  await expect(item(phone, "trips")).toBeVisible(SLOW);
   expect(problems).toEqual([]);
 });
 

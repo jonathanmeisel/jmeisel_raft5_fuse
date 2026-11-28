@@ -99,17 +99,46 @@
   /// it never downloads one.
   async function indexFacts(item) {
     if (visitor || item.type !== "file" || item.deleted) return null;
-    const found = await fs.searchFacts(item.id).catch(() => null);
+    let found = await fs.searchFacts(item.id).catch(() => null);
+    let loaded = null;
+    if (found?.state === "not read") {
+      loaded = await readIndexOf(item.id);
+      if (loaded?.downloaded) found = await fs.searchFacts(item.id).catch(() => null);
+    }
     switch (found?.state) {
       case "indexed":
         return Object.fromEntries(found.facts);
       case "not indexed":
         return { Search: "Not indexed yet" };
       case "not read":
-        return { Search: "Search this folder once to see what its index holds" };
+        if (loaded?.downloading) return { Search: "Its folder's index is downloading" };
+        if (loaded && loaded.indexed && !loaded.downloaded) {
+          return { Search: "Its folder's index isn't downloaded here (More → Search indexing)" };
+        }
+        return loaded && !loaded.indexed ? { Search: "Not indexed yet" } : null;
       default:
         return null;
     }
+  }
+
+  /// Reads the index of the top-level folder (or the folder in a group)
+  /// that `path` is in, as a search there would: downloaded if this
+  /// browser's setting allows (searchSetting.js), else not. Its load, or
+  /// null.
+  async function readIndexOf(path) {
+    const names = path.split("/").filter(Boolean);
+    for (const n of [1, 2]) {
+      if (names.length <= n) break;
+      const volume = "/" + names.slice(0, n).join("/");
+      try {
+        return await fs.searchLoad(volume, searchSetting.download(volume));
+      } catch (e) {
+        // A group, whose folders are one deeper; or a share inside a
+        // volume, which has no index of its own.
+        if (e.code !== "EINVAL") return null;
+      }
+    }
+    return null;
   }
 
   function entries(dir, list) {
@@ -684,7 +713,37 @@
     history.pushState(null, "", pathHash(id));
   }
 
-  const onPopState = () => goTo(readRoute()?.path ?? "/", { fromUrl: true });
+  /// On a phone, SVAR shows a file's details as a page of its own: it gets
+  /// a history entry, so Back closes it as it would any page. Closing it
+  /// otherwise takes that entry back off.
+  const narrow = () => matchMedia("(max-width: 767px)").matches;
+  let detailsEntry = false;
+  let dropping = false;
+  function detailsShown(on) {
+    if (on && narrow() && !detailsEntry) {
+      detailsEntry = true;
+      history.pushState({ details: true }, "", location.hash || location.pathname);
+    } else if (!on && detailsEntry) {
+      detailsEntry = false;
+      if (history.state?.details) {
+        dropping = true;
+        history.back();
+      }
+    }
+  }
+
+  function onPopState() {
+    if (dropping) {
+      dropping = false;
+      return;
+    }
+    if (detailsEntry) {
+      detailsEntry = false;
+      api?.exec("show-preview", { mode: false });
+      return;
+    }
+    goTo(readRoute()?.path ?? "/", { fromUrl: true });
+  }
   addEventListener("popstate", onPopState);
   onDestroy(() => removeEventListener("popstate", onPopState));
 
@@ -692,9 +751,16 @@
     api = fm;
     const { mode, preview: details } = api.getReactiveState();
     mode.subscribe((m) => (view.mode = m));
-    details.subscribe((on) => (view.preview = !!on));
+    details.subscribe((on) => {
+      view.preview = !!on;
+      detailsShown(!!on);
+    });
     // A deleted folder opens as its snapshot, and a moved one where it is.
     api.intercept("set-path", ({ id }) => {
+      // SVAR looks for the nearest element with an id, past the one it
+      // listens on: a tap beside the breadcrumbs finds the file area's
+      // "body". Only paths are places to go.
+      if (typeof id !== "string" || !id.startsWith("/")) return false;
       if (!goneAt(id)) return;
       openGone(id);
       return false;
@@ -926,7 +992,7 @@
   /// Opens or closes the folder tree on a phone. SVAR keeps whether it is
   /// open to itself, so this clicks its own button, in the hidden toolbar.
   function toggleTree() {
-    fmBox?.querySelector(".wx-toolbar .wx-sidebar-icon .wx-icon")?.click();
+    fmBox?.querySelector(".wx-filemanager > .wx-toolbar .wx-sidebar-icon .wx-icon")?.click();
   }
 </script>
 
@@ -1244,9 +1310,11 @@
   .more { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
   /* SVAR's own search box filters names in the folders already shown. The
      search in the header does that and more, so there is one search box. */
-  :global(.wx-filemanager .wx-toolbar .wx-search-input) { display: none; }
-  /* One bar: SVAR's toolbar goes, but for a public link's visitor, whose
-     header has no folder menu. Theirs loses only its "Files" label. */
-  .fm.one-bar :global(.wx-toolbar) { display: none; }
-  :global(.wx-filemanager .wx-toolbar .wx-name) { display: none; }
+  :global(.wx-filemanager > .wx-toolbar .wx-search-input) { display: none; }
+  /* One bar: SVAR's main toolbar goes, but for a public link's visitor,
+     whose header has no folder menu. Theirs loses only its "Files" label.
+     Only the main toolbar: the details pane's own (name, download, and on
+     a phone the way back) stays. */
+  .fm.one-bar :global(.wx-filemanager > .wx-toolbar) { display: none; }
+  :global(.wx-filemanager > .wx-toolbar .wx-name) { display: none; }
 </style>
