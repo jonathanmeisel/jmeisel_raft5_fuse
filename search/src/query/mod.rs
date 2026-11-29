@@ -664,7 +664,15 @@ fn measure_after_with(w: &[&str], lex: &Lexicon) -> Option<Found> {
         ));
     }
     let first = *rest.first()?;
-    let (mut m, n, mut used) = amount(first, rest.get(1).copied(), lex)?;
+    let (mut m, mut n, mut used) = amount(first, rest.get(1).copied(), lex)
+        .or_else(|| length_word(first).map(|ms| (Measure::Length, ms, 1)))?;
+    // A length in parts: "1h 30m", "1 hour and 30 minutes".
+    if m == Measure::Length {
+        while let Some((more, k)) = length_part(&rest[used..], lex) {
+            n += more;
+            used += k;
+        }
+    }
     if let Some(c) = climb_after(&rest[used..]) {
         m = Measure::Climb;
         used += c;
@@ -706,6 +714,81 @@ fn climb_after(w: &[&str]) -> Option<usize> {
 
 /// A number and its unit, in one word ("50km") or two ("50 km"): the
 /// measure, the amount in its base unit, and the words it took.
+/// A length in one word of several parts: "1h30m", "1h30" (a last number
+/// with no unit is of the next smaller unit), "2m30s". In milliseconds;
+/// `None` for one part, which `amount` reads.
+fn length_word(word: &str) -> Option<u64> {
+    const H: u64 = 3_600_000;
+    const M: u64 = 60_000;
+    const S: u64 = 1000;
+    let mut total = 0.0;
+    let mut last: Option<u64> = None;
+    let mut parts = 0;
+    let mut rest = word;
+    while !rest.is_empty() {
+        let d = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let num: f64 = rest[..d].parse().ok()?;
+        rest = &rest[d..];
+        let u = rest
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let scale = match &rest[..u] {
+            "h" | "hr" | "hrs" => H,
+            "m" | "min" | "mins" => M,
+            "s" | "sec" | "secs" => S,
+            "" => match last {
+                Some(H) => M,
+                Some(M) => S,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        // Each part smaller than the one before.
+        if last.is_some_and(|l| scale >= l) {
+            return None;
+        }
+        rest = &rest[u..];
+        total += num * scale as f64;
+        last = Some(scale);
+        parts += 1;
+    }
+    (parts >= 2).then(|| total.round() as u64)
+}
+
+/// The next part of a length after a first one ("30m" after "1h", or
+/// "and 30 minutes"), in milliseconds, and how many words it takes. "m"
+/// there is minutes, not metres.
+fn length_part(w: &[&str], lex: &Lexicon) -> Option<(u64, usize)> {
+    let and = usize::from(w.first() == Some(&"and"));
+    let word = *w.get(and)?;
+    if let Some(ms) = length_word(word) {
+        return Some((ms, and + 1));
+    }
+    let split = word
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(word.len());
+    let (num, unit) = word.split_at(split);
+    let num: f64 = num
+        .parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite() && *n > 0.0)?;
+    let (unit, used) = if unit.is_empty() {
+        (*w.get(and + 1)?, 2)
+    } else {
+        (unit, 1)
+    };
+    let scale = match unit {
+        "m" => 60_000.0,
+        _ => match lex.unit_of(unit)? {
+            (Measure::Length, scale) => scale,
+            _ => return None,
+        },
+    };
+    Some(((num * scale).round() as u64, and + used))
+}
+
 fn amount(word: &str, next: Option<&str>, lex: &Lexicon) -> Option<(Measure, u64, usize)> {
     let split = word
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -819,6 +902,29 @@ mod tests {
         assert_eq!(
             parsed("videos longer than 10 minutes"),
             ("type:video length:>10min".into(), "".into())
+        );
+        for q in [
+            "videos less than 1h 30m",
+            "videos less than 1h30m",
+            "videos less than 1h30",
+            "videos less than 1 hour 30 minutes",
+            "videos less than 1 hour and 30 minutes",
+            "videos less than 1.5h",
+        ] {
+            assert_eq!(
+                parsed(q),
+                ("type:video length:<90min".into(), "".into()),
+                "{q}"
+            );
+        }
+        assert_eq!(
+            parsed("clips under 2 min 30 s"),
+            ("type:video length:<150s".into(), "".into())
+        );
+        // Metres stay metres where no length comes first.
+        assert_eq!(
+            parsed("rides over 500m"),
+            ("activity:ride distance:>500m".into(), "".into())
         );
         assert_eq!(
             parsed("notes in family"),
