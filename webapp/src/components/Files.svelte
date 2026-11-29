@@ -4,6 +4,7 @@
   // and the folders involved are listed again, so what shows is what the
   // servers have. SVAR never gets a URL, so it fetches nothing itself.
   import { Filemanager, WillowDark, getMenuOptions } from "@svar-ui/svelte-filemanager";
+  import { Locale } from "@svar-ui/svelte-core";
   import Fingerprint from "./Fingerprint.svelte";
   import ErrorText from "./ErrorText.svelte";
   import Dialog from "./Dialog.svelte";
@@ -34,6 +35,9 @@
   import { pruneHere, setPruneHere } from "../lib/pruneSetting.js";
   import * as searchSetting from "../lib/searchSetting.js";
   import { treeFromEntries, treeFromPicker, uploadTree } from "../lib/folders.js";
+
+  /// SVAR's words that differ here: its date is the file's last change.
+  const FM_WORDS = { filemanager: { Date: "Modified" } };
 
   let { fs, me, storageError, onlogout } = $props();
   /// A public link's visitor: read-only, one folder, nothing of an account.
@@ -1102,15 +1106,19 @@
 
   <div class="fm" class:one-bar={!visitor} role="presentation" ondropcapture={dropFolder} bind:this={fmBox}>
     {#if initial}
-        <Filemanager
-          data={initial}
-          {init}
-          {menuOptions}
-          readonly={visitor}
-          icons={fileIcon}
-          previews={(file) => (file.deleted ? null : preview.url(file))}
-          extraInfo={indexFacts}
-        />
+        <!-- SVAR's "Date" is when a file last changed: "Date" in the
+             details pane is search's (when a photo was taken). -->
+        <Locale words={FM_WORDS}>
+          <Filemanager
+            data={initial}
+            {init}
+            {menuOptions}
+            readonly={visitor}
+            icons={fileIcon}
+            previews={(file) => (file.deleted ? null : preview.url(file))}
+            extraInfo={indexFacts}
+          />
+        </Locale>
     {/if}
   </div>
 </div>

@@ -1927,6 +1927,9 @@ test("photos are found by where and when they were taken, and rides by where the
   await expect(details).toContainText("Photo (type:photo)");
   await expect(details).toContainText("Lisbon, Lisbon, Lisboa, Portugal (PT)");
   await expect(details).toContainText("Apple iPhone 13");
+  // One "Date": when it was taken. SVAR's own is its last change.
+  await expect(details).toContainText("Modified");
+  await expect(details.getByText("Date", { exact: true })).toHaveCount(1);
   await page.screenshot({ path: new URL("../test-results/filter-chips/details.png", import.meta.url).pathname });
   await page.getByRole("button", { name: /^Folder \(/ }).click();
   await page.getByRole("menuitemcheckbox", { name: "Show details" }).click();

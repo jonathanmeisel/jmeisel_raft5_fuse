@@ -1223,8 +1223,8 @@ over, by rules that know English:
   date        2019, march 2022, the 90s, last summer, christmas 2021,
               yesterday, last week, 3 years ago, between 2018 and 2020,
               since may. When a file was taken (photos, videos, rides;
-              else when it last changed), or with "added" or "edited",
-              when it was added or changed
+              else when it last changed), or with "uploaded" ("added")
+              or "edited", when it was uploaded or changed
   place       from lisbon, in vermont, trip to the usa: names of places
               where the volume's photos, videos and rides are
   who         by alice, alice's photos, uploaded by bo
@@ -1257,7 +1257,7 @@ typed as they are written for the CLI:
   raft5fs search "photos from lisbon"
   Filters: Photos (type:photo), Lisbon (place:Lisbon)
   raft5fs search "photos from lisbon" --without place:Lisbon
-  raft5fs search "type:pdf added:2026-03.. -in:old receipts"
+  raft5fs search "type:pdf uploaded:2026-03.. -in:old receipts"
   raft5fs search "receipts" --in taxes/2025
 
 A search in a folder covers that folder and what is under it: in the
@@ -1266,15 +1266,14 @@ CLI, a folder given to --in, such as taxes/2025.
 
 Each filter has such a form: type:, activity:, date: (when a photo
 or video was taken, a ride ridden, a recording made; else when it last
-changed), added:,
-modified:, place: (a name, or a country's code such as PT), near:
+changed), uploaded:, modified:, place: (a name, or a country's code such as PT), near:
 (latitude,longitude,km), by:, size:, length:, pages:, distance:,
 climb:, camera:, shape: (portrait, landscape, square, panorama),
 is:selfie, in: (a folder), volume:, and sort:newest or sort:oldest; a
-leading - leaves out what it matches. Who added a file, and when, come
+leading - leaves out what it matches. Who uploaded a file, and when, come
 from the volume's activity log, which the server keeps a week (8): a
-file added before a device first indexed the volume has neither, so
-"added" falls back to when it last changed and "by" leaves it out.
+file uploaded before a device first indexed the volume has neither, so
+"uploaded" falls back to when it last changed and "by" leaves it out.
 
 Places are named offline, from a table every client keeps (from GeoNames,
 CC BY 4.0, and Natural Earth; search/data/README.md): where a photo was

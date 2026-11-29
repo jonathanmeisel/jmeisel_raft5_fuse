@@ -238,7 +238,7 @@ fn resolve(
             }),
         "DATE_TAKEN" | "DATE_ADDED" | "DATE_MODIFIED" => {
             let kind = match name {
-                "DATE_ADDED" => DateKind::Added,
+                "DATE_ADDED" => DateKind::Uploaded,
                 "DATE_MODIFIED" => DateKind::Modified,
                 _ => DateKind::Date,
             };

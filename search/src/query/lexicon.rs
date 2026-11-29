@@ -83,7 +83,7 @@ impl Lexicon {
 
     pub(super) fn date_verbs(&self, w: &str) -> Option<DateKind> {
         if self.added_dates.contains(&w) {
-            Some(DateKind::Added)
+            Some(DateKind::Uploaded)
         } else if self.modified_dates.contains(&w) {
             Some(DateKind::Modified)
         } else {

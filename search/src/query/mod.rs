@@ -379,7 +379,7 @@ fn normal(raw: &str) -> String {
 enum DateKind {
     /// When it happened (`date:`).
     Date,
-    Added,
+    Uploaded,
     Modified,
 }
 
@@ -604,10 +604,10 @@ fn plain_word(w: &str, rest: &[&str], lex: &Lexicon, today: Today) -> bool {
 fn date_term(d: Dates, kind: DateKind, said: &str) -> Term {
     let (clause, verb) = match kind {
         DateKind::Date => (Clause::Date(d), None),
-        DateKind::Added => (Clause::Added(d), Some("Added")),
+        DateKind::Uploaded => (Clause::Uploaded(d), Some("Uploaded")),
         DateKind::Modified => (Clause::Modified(d), Some("Changed")),
     };
-    // As typed, after the verb if any: "Last summer", "Added last week".
+    // As typed, after the verb if any: "Last summer", "Uploaded last week".
     let shown = (!said.is_empty()).then(|| match verb {
         Some(verb) => format!("{verb} {said}"),
         None => {
@@ -806,7 +806,7 @@ mod tests {
     fn people_cameras_volumes_and_measures() {
         assert_eq!(
             parsed("pdfs alice uploaded since march"),
-            ("type:pdf by:alice added:2026-03..".into(), "".into())
+            ("type:pdf by:alice uploaded:2026-03..".into(), "".into())
         );
         assert_eq!(
             parsed("photos taken with an iphone"),

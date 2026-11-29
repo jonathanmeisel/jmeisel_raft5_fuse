@@ -707,12 +707,12 @@
   },
   {
    "query": "files added last week",
-   "filter": "added:2026-11-16..2026-11-22",
+   "filter": "uploaded:2026-11-16..2026-11-22",
    "text": ""
   },
   {
    "query": "pdfs added this week",
-   "filter": "type:pdf added:2026-11-23..2026-11-29",
+   "filter": "type:pdf uploaded:2026-11-23..2026-11-29",
    "text": ""
   },
   {
@@ -722,7 +722,7 @@
   },
   {
    "query": "photos uploaded since march",
-   "filter": "type:photo added:2026-03..",
+   "filter": "type:photo uploaded:2026-03..",
    "text": ""
   },
   {
@@ -732,7 +732,7 @@
   },
   {
    "query": "pdfs alice uploaded since march",
-   "filter": "type:pdf by:alice added:2026-03..",
+   "filter": "type:pdf by:alice uploaded:2026-03..",
    "text": ""
   },
   {
@@ -757,7 +757,7 @@
   },
   {
    "query": "added by ann last month",
-   "filter": "by:ann added:2026-10",
+   "filter": "by:ann uploaded:2026-10",
    "text": ""
   },
   {

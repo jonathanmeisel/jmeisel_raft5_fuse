@@ -2,7 +2,7 @@
 //! a list of terms, written as `key:value` words in a query:
 //!
 //! - `type:photo`, `activity:ride`, `date:2024-06..2024-09`,
-//!   `added:2026-03..`, `modified:..2020`, `place:PT`, `place:"New York"`,
+//!   `uploaded:2026-03..`, `modified:..2020`, `place:PT`, `place:"New York"`,
 //!   `near:38.72,-9.14,25km`, `by:alice`, `size:>10MB`, `length:<5min`,
 //!   `pages:>10`, `distance:>50km`, `climb:>1000m`, `camera:iphone`,
 //!   `shape:portrait`, `is:selfie`, `in:taxes` (a folder),
@@ -600,7 +600,8 @@ pub enum Clause {
     /// When it happened: taken (photos, videos), recorded, ridden;
     /// else when it last changed.
     Date(Dates),
-    Added(Dates),
+    /// When it was uploaded, as the volume's activity log says.
+    Uploaded(Dates),
     Modified(Dates),
     /// A country code (two capital letters), or a town, region or country
     /// name.
@@ -630,7 +631,7 @@ impl Clause {
             Clause::Type(_) => "type",
             Clause::Activity(_) => "activity",
             Clause::Date(_) => "date",
-            Clause::Added(_) => "added",
+            Clause::Uploaded(_) => "uploaded",
             Clause::Modified(_) => "modified",
             Clause::Place(_) => "place",
             Clause::Near { .. } => "near",
@@ -649,7 +650,7 @@ impl Clause {
             Clause::Type(t) => FileType::of(f) == *t,
             Clause::Activity(a) => f.kind == DocKind::Track && f.meta.activity == *a,
             Clause::Date(d) => d.keeps(f.taken_ms(), offset_ms),
-            Clause::Added(d) => d.keeps(f.added_ms(), offset_ms),
+            Clause::Uploaded(d) => d.keeps(f.added_ms(), offset_ms),
             Clause::Modified(d) => d.keeps(f.modified_ms(), offset_ms),
             Clause::Place(p) => place_keeps(p, f.meta),
             Clause::Near { lat, lon, km } => {
@@ -693,7 +694,7 @@ impl Clause {
                 _ => "Other activities".to_string(),
             },
             Clause::Date(d) => capitalised(&dates_label(d)),
-            Clause::Added(d) => format!("Added {}", dates_label(d)),
+            Clause::Uploaded(d) => format!("Uploaded {}", dates_label(d)),
             Clause::Modified(d) => format!("Changed {}", dates_label(d)),
             Clause::Place(p) => p.clone(),
             Clause::Near { km, .. } => format!("Within {km:.0} km"),
@@ -1004,7 +1005,7 @@ fn parse_term(word: &str) -> Option<Parsed> {
         "type" => Clause::Type(FileType::of_name(&lower)?),
         "activity" => Clause::Activity(activity_of_name(&lower)?),
         "date" => Clause::Date(dates()?),
-        "added" => Clause::Added(dates()?),
+        "uploaded" => Clause::Uploaded(dates()?),
         "modified" => Clause::Modified(dates()?),
         "place" => Clause::Place(value.to_string()),
         "near" => {
@@ -1058,7 +1059,7 @@ impl fmt::Display for Term {
         match &self.clause {
             Clause::Type(t) => write!(f, "{key}:{}", t.name()),
             Clause::Activity(a) => write!(f, "{key}:{}", activity_name(*a)),
-            Clause::Date(d) | Clause::Added(d) | Clause::Modified(d) => write!(f, "{key}:{d}"),
+            Clause::Date(d) | Clause::Uploaded(d) | Clause::Modified(d) => write!(f, "{key}:{d}"),
             Clause::Place(p) => write!(f, "{key}:{}", quoted(p)),
             Clause::Near { lat, lon, km } => write!(f, "{key}:{lat:.4},{lon:.4},{km}km"),
             Clause::By(s) | Clause::Camera(s) | Clause::In(s) | Clause::Volume(s) => {
@@ -1137,10 +1138,10 @@ pub fn describe(r: &Row) -> Vec<(&'static str, String)> {
         out.push(("Date", utc_text(r.when_ms)));
     }
     if m.added_ms > 0 {
-        out.push(("Added", utc_text(m.added_ms)));
+        out.push(("Uploaded", utc_text(m.added_ms)));
     }
     if !m.added_by.is_empty() {
-        out.push(("Added by", m.added_by.clone()));
+        out.push(("Uploaded by", m.added_by.clone()));
     }
     if !m.changed_by.is_empty() {
         out.push(("Last changed by", m.changed_by.clone()));
@@ -1318,7 +1319,7 @@ mod tests {
             "date:2025-01",
             "date:2025-01-02",
             "modified:2024..2025",
-            "added:..2025-01-02",
+            "uploaded:..2025-01-02",
             "date:2025-01-02..",
         ] {
             assert!(filter(yes).keeps(&f), "{yes}");
@@ -1407,7 +1408,7 @@ mod tests {
             "-type:pdf",
             "activity:ride",
             "date:2024-06..2024-09",
-            "added:2026-03..",
+            "uploaded:2026-03..",
             "modified:..2020",
             "date:2024-06-12",
             "place:PT",
@@ -1546,7 +1547,7 @@ mod tests {
         assert_eq!(label("type:photo"), "Photos");
         assert_eq!(label("date:2026-06..2026-09"), "Jun 2026 – Sep 2026");
         assert_eq!(label("date:2024"), "In 2024");
-        assert_eq!(label("added:2026-03.."), "Added since Mar 2026");
+        assert_eq!(label("uploaded:2026-03.."), "Uploaded since Mar 2026");
         assert_eq!(label("-type:pdf"), "Not PDFs");
         assert_eq!(label("activity:ride"), "Rides");
     }
