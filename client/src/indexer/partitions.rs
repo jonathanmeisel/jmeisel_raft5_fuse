@@ -13,10 +13,11 @@
 //!   below this partition's folder. Readers follow it down; a walk of the
 //!   partition writes it again.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 
 use raft5fs_proto::errno;
-use raft5fs_proto::types::FsError;
+use raft5fs_proto::types::{FsError, Kind};
 use raft5fs_search::INDEX_DIR;
 
 use super::{read_all, replace};
@@ -103,6 +104,136 @@ pub async fn write_children(vault: &Vault, dir: u64, children: &[Child]) -> Resu
         return Ok(());
     }
     replace(vault, dir, CHILDREN, &bytes).await
+}
+
+/// One partition of a volume to index: its folder, the partitions just
+/// below it as known before its pass, and which of those are new (granted
+/// since): the files under a new one leave this partition.
+#[derive(Debug, Clone)]
+pub struct Planned {
+    pub root: u64,
+    pub children: Vec<Child>,
+    pub new: Vec<Child>,
+}
+
+/// Every partition root of `volume` known now: those its partitions'
+/// `children` files list, down from the top, and the folders granted to
+/// someone (each made a partition here). The top itself isn't included.
+///
+/// - A grant that only public links hold doesn't count: a link can't
+///   search. Nor does a grant of a file.
+/// - Needs write access to the volume, as indexing does.
+pub async fn roots(vault: &Vault, volume: u64) -> Result<Roots, FsError> {
+    let mut stored: HashMap<u64, Vec<Child>> = HashMap::new();
+    let mut todo = vec![volume];
+    while let Some(root) = todo.pop() {
+        let children = children_of(vault, root).await?;
+        for c in &children {
+            if !stored.contains_key(&c.ino) && c.ino != volume {
+                todo.push(c.ino);
+            }
+        }
+        stored.insert(root, children);
+    }
+    let mut granted = Vec::new();
+    for node in vault.remote().grants_under(volume).await? {
+        if node.ino == volume || node.grantees.iter().all(|g| g.user.starts_with("link-")) {
+            continue;
+        }
+        match vault.remote().getattr(node.ino).await {
+            Ok(attr) if attr.kind == Kind::Directory => granted.push(node.path),
+            Ok(_) => {}
+            Err(e) if e.errno == errno::ENOENT => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut all: HashSet<u64> = stored.values().flatten().map(|c| c.ino).collect();
+    all.extend(granted.iter().filter_map(|p| p.last().copied()));
+    all.remove(&volume);
+    Ok(Roots {
+        volume,
+        stored,
+        granted,
+        all,
+    })
+}
+
+/// What `roots` found.
+pub struct Roots {
+    volume: u64,
+    /// Each partition's `children` file, by its root.
+    stored: HashMap<u64, Vec<Child>>,
+    /// The inodes from the top down to each granted folder.
+    granted: Vec<Vec<u64>>,
+    /// Every partition root but the top.
+    pub all: HashSet<u64>,
+}
+
+impl Roots {
+    /// The partition at `root`, to index next: its stored children, and
+    /// the granted folders whose nearest partition above them is it.
+    /// Makes each new one a partition (its `INDEX_DIR`).
+    pub async fn plan(&self, vault: &Vault, root: u64) -> Result<Planned, FsError> {
+        let mut children = self.stored.get(&root).cloned().unwrap_or_default();
+        let mut new = Vec::new();
+        for path in &self.granted {
+            let Some((&ino, above)) = path.split_last() else {
+                continue;
+            };
+            let parent = above
+                .iter()
+                .rev()
+                .find(|i| **i == self.volume || self.all.contains(i))
+                .copied();
+            if parent != Some(root) || children.iter().any(|c| c.ino == ino) {
+                continue;
+            }
+            let from = above.iter().position(|i| *i == root).unwrap_or(0);
+            let Some(names) = names_along(vault, &path[from..]).await? else {
+                continue;
+            };
+            make_partition(vault, ino).await?;
+            let child = Child {
+                ino,
+                path: names.join("/"),
+            };
+            children.push(child.clone());
+            new.push(child);
+        }
+        Ok(Planned {
+            root,
+            children,
+            new,
+        })
+    }
+}
+
+/// The names from the first folder of `chain` down to its last, each in
+/// the one before; `None` if one isn't there any more.
+async fn names_along(vault: &Vault, chain: &[u64]) -> Result<Option<Vec<String>>, FsError> {
+    let mut names = Vec::new();
+    for pair in chain.windows(2) {
+        let found = vault
+            .children(pair[0])
+            .await?
+            .into_iter()
+            .find(|i| i.ino == pair[1])
+            .map(|i| String::from_utf8_lossy(raft5fs_proto::os_bytes::bytes(&i.name)).into_owned());
+        let Some(name) = found else {
+            return Ok(None);
+        };
+        names.push(name);
+    }
+    Ok(Some(names))
+}
+
+/// Makes folder `ino` a partition: gives it an `INDEX_DIR`.
+async fn make_partition(vault: &Vault, ino: u64) -> Result<(), FsError> {
+    match vault.mkdir(ino, OsStr::new(INDEX_DIR), 0o700).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.errno == errno::EEXIST => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]

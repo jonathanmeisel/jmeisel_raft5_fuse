@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 
 use raft5fs_client::indexer::open::{self, Opened};
+use raft5fs_client::indexer::partitions;
 use raft5fs_client::indexer::{
     BuiltIn, Embed, IndexerConfig, MemoryCache, PassKind, PassStats, SegmentCache, Tools,
     index_claimed, indexable_volumes, new_id,
@@ -248,7 +249,58 @@ fn a_walk_leaves_out_every_index_folder() {
         b"receipts in an index file",
     );
     pass(&backend, &tester, v, new_id(), PassKind::Full).unwrap();
-    assert_eq!(search(&backend, &tester, v, "receipts"), ["notes/tax.txt"]);
+    // A folder with an index is a partition: its files are in its own.
+    let found: Vec<String> = [v, notes]
+        .into_iter()
+        .flat_map(|root| search(&backend, &tester, root, "receipts"))
+        .collect();
+    assert_eq!(found, ["tax.txt"]);
+}
+
+#[test]
+fn a_granted_folder_gets_an_index_of_its_own() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    backend.enrol("carol");
+    let tester = vault(&backend, TESTER);
+    let (v, notes) = volume(&backend, &tester);
+    let rt = &backend.runtime;
+    rt.block_on(tester.grant(notes, "carol", false, OsStr::new("notes")))
+        .unwrap();
+    pass(&backend, &tester, v, new_id(), PassKind::Auto).unwrap();
+    // The top's index leaves notes to its own, which it lists.
+    assert_eq!(
+        rt.block_on(partitions::children_of(&tester, v)).unwrap(),
+        [partitions::Child {
+            ino: notes,
+            path: "notes".into()
+        }]
+    );
+    assert!(search(&backend, &tester, v, "receipts").is_empty());
+    assert_eq!(search(&backend, &tester, v, "kingdom"), ["ride.gpx"]);
+    // Whoever notes is granted to can read its index, with paths in it.
+    let carol = vault(&backend, "carol");
+    assert_eq!(search(&backend, &carol, notes, "receipts"), ["tax.txt"]);
+    // A log pass puts a new file in notes in notes's index only.
+    write(
+        &backend,
+        &tester,
+        notes,
+        "more.txt",
+        b"more receipts, from May",
+    );
+    let stats = pass(&backend, &tester, v, new_id(), PassKind::Auto).unwrap();
+    assert!(!stats.full, "{stats:?}");
+    assert_eq!(
+        search(&backend, &carol, notes, "receipts").len(),
+        2,
+        "both receipts files"
+    );
+    assert!(search(&backend, &tester, v, "receipts").is_empty());
+    // Turning indexing off removes every partition's index.
+    rt.block_on(raft5fs_client::indexer::delete_index(&tester, v))
+        .unwrap();
+    assert!(opened(&backend, &tester, v).is_none());
+    assert!(opened(&backend, &carol, notes).is_none());
 }
 
 #[test]

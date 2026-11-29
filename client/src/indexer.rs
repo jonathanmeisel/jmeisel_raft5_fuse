@@ -296,6 +296,23 @@ pub struct PassStats {
     pub compacted: bool,
 }
 
+impl PassStats {
+    /// Adds what a pass over another partition did.
+    fn add(&mut self, other: PassStats) {
+        self.full |= other.full;
+        self.indexed += other.indexed;
+        self.moved += other.moved;
+        self.gone += other.gone;
+        self.failed.extend(other.failed);
+        self.due_ms = match (self.due_ms, other.due_ms) {
+            (0, d) | (d, 0) => d,
+            (a, b) => a.min(b),
+        };
+        self.model_failed |= other.model_failed;
+        self.compacted |= other.compacted;
+    }
+}
+
 /// One line about a pass, for people.
 pub fn describe(stats: &PassStats) -> String {
     let mut line = format!(
@@ -809,6 +826,10 @@ struct Pass<'a> {
     alive: &'a AtomicU64,
     /// Recent segment files listed, in every manifest.
     segment_files: usize,
+    /// The volume's other partitions' roots: what is under them is theirs.
+    subroots: &'a HashSet<u64>,
+    /// The partitions just below this one that a walk found.
+    found: Vec<partitions::Child>,
 }
 
 impl Pass<'_> {
@@ -1308,6 +1329,19 @@ impl Pass<'_> {
                 Err(e) if e.errno == errno::ENOENT => continue,
                 Err(e) => return Err(e),
             };
+            // A folder with an index of its own is a partition below this
+            // one: its pass indexes what is in it.
+            if dir != self.volume
+                && items
+                    .iter()
+                    .any(|i| i.kind == Kind::Directory && name_text(&i.name) == INDEX_DIR)
+            {
+                self.found.push(partitions::Child {
+                    ino: dir,
+                    path: prefix,
+                });
+                continue;
+            }
             let mut files = Vec::new();
             for item in items {
                 let name = name_text(&item.name);
@@ -1426,9 +1460,12 @@ pub fn disk_cache(vault: &Vault, base: &std::path::Path) -> Option<Arc<dyn Segme
     )))
 }
 
-/// One pass over `volume`, which the caller has claimed.
-/// One pass over `volume`. With `claimed`, no one else writes its index
-/// meanwhile, so the pass may compact it.
+/// One pass over one partition of a volume: the one at folder `volume`
+/// (the volume's top, or a folder below it), as `planned` says, with
+/// `subroots` the volume's other partitions' roots. With `claimed`, no one
+/// else writes its index meanwhile, so the pass may compact it. Gives
+/// what it did, and the partitions just below this one, as its `children`
+/// file now says.
 #[allow(clippy::too_many_arguments)]
 async fn run_pass(
     vault: &Vault,
@@ -1440,7 +1477,9 @@ async fn run_pass(
     claimed: bool,
     alive: &AtomicU64,
     progress: &mut (dyn FnMut(&PassStats) + Send),
-) -> Result<PassStats, FsError> {
+    subroots: &HashSet<u64>,
+    planned: &partitions::Planned,
+) -> Result<(PassStats, Vec<partitions::Child>), FsError> {
     let started = clock::now_millis();
     let owned = pass_cache(vault, config);
     let cache: &dyn SegmentCache = owned.as_ref();
@@ -1526,6 +1565,8 @@ async fn run_pass(
         told: Instant::now(),
         segment_files: loaded.keys.len(),
         alive,
+        subroots,
+        found: Vec::new(),
     };
     pass.mine.user = vault.remote().username().to_string();
     pass.mine.device = config.device.clone();
@@ -1560,6 +1601,16 @@ async fn run_pass(
         if !full {
             let mut seen = HashSet::new();
             for a in &log {
+                // In a partition below: its own pass indexes it. A file
+                // this one still lists moved there.
+                if pass.subroots.contains(&a.parent)
+                    || a.path.iter().any(|f| pass.subroots.contains(f))
+                {
+                    if a.kind == Kind::File && pass.files.contains_key(&a.ino) {
+                        pass.gone(a.ino).await?;
+                    }
+                    continue;
+                }
                 if a.op == ActivityOp::Edited {
                     let until = recent.entry(a.ino).or_default();
                     *until = (*until).max(a.at_ms + RECHECK_MS);
@@ -1640,7 +1691,57 @@ async fn run_pass(
             pass.compact(so_far.full_walk_ms).await?;
         }
     }
-    Ok(pass.stats)
+    // The partitions below: as a walk found them, or as known before.
+    let children = if full {
+        let mut found = std::mem::take(&mut pass.found);
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        found
+    } else {
+        planned.children.clone()
+    };
+    partitions::write_children(vault, pass.dir, &children).await?;
+    Ok((pass.stats, children))
+}
+
+/// One pass over every partition of `volume`, its top first: each under
+/// the volume's one claim, if `claimed`.
+#[allow(clippy::too_many_arguments)]
+async fn run_passes(
+    vault: &Vault,
+    volume: u64,
+    id: IndexerId,
+    config: &IndexerConfig,
+    tools: &Tools,
+    kind: PassKind,
+    claimed: bool,
+    alive: &AtomicU64,
+    progress: &mut (dyn FnMut(&PassStats) + Send),
+) -> Result<PassStats, FsError> {
+    let roots = partitions::roots(vault, volume).await?;
+    let mut total = PassStats::default();
+    let mut done: HashSet<u64> = HashSet::new();
+    let mut todo = vec![volume];
+    while let Some(root) = todo.pop() {
+        if !done.insert(root) {
+            continue;
+        }
+        let planned = roots.plan(vault, root).await?;
+        let mut others = roots.all.clone();
+        others.remove(&root);
+        let (stats, children) = match run_pass(
+            vault, root, id, config, tools, kind, claimed, alive, progress, &others, &planned,
+        )
+        .await
+        {
+            Ok(done) => done,
+            // A partition's folder gone since it was listed.
+            Err(e) if e.errno == errno::ENOENT && root != volume => continue,
+            Err(e) => return Err(e),
+        };
+        total.add(stats);
+        todo.extend(children.iter().map(|c| c.ino));
+    }
+    Ok(total)
 }
 
 /// Claims `volume` for `id`, runs one pass over it while renewing the
@@ -1661,7 +1762,7 @@ pub async fn index_claimed(
     // Servers from before claims can't keep two devices apart. Each device
     // writes only its own files, so two at once is still safe: only slower.
     if remote.protocol() < raft5fs_proto::since::SEARCH_INDEX {
-        return run_pass(
+        return run_passes(
             vault, volume, id, config, tools, kind, false, &alive, progress,
         )
         .await;
@@ -1680,7 +1781,7 @@ pub async fn index_claimed(
         volume,
         id,
     };
-    let pass = std::pin::pin!(run_pass(
+    let pass = std::pin::pin!(run_passes(
         vault, volume, id, config, tools, kind, true, &alive, progress
     ));
     // Renews the claim while the pass makes progress. A failed renewal is
@@ -1795,7 +1896,24 @@ async fn skipped_volumes(vault: &Vault, skip: &[String]) -> HashSet<u64> {
 /// Removes `volume`'s index, as its owner does after turning indexing off.
 /// Returns how many bytes it held. Nothing to do for a volume with none.
 pub async fn delete_index(vault: &Vault, volume: u64) -> Result<u64, FsError> {
-    let dir = match vault.lookup(volume, OsStr::new(INDEX_DIR)).await {
+    // Every partition's, the top's last.
+    let mut roots: Vec<u64> = partitions::roots(vault, volume)
+        .await?
+        .all
+        .into_iter()
+        .collect();
+    roots.push(volume);
+    let mut bytes = 0;
+    for root in roots {
+        bytes += delete_index_at(vault, root).await?;
+    }
+    Ok(bytes)
+}
+
+/// Removes the index folder in folder `root`, if it has one. Gives the
+/// bytes it held.
+async fn delete_index_at(vault: &Vault, root: u64) -> Result<u64, FsError> {
+    let dir = match vault.lookup(root, OsStr::new(INDEX_DIR)).await {
         Ok(attr) => attr.ino,
         Err(e) if e.errno == errno::ENOENT => return Ok(0),
         Err(e) => return Err(e),
@@ -1807,7 +1925,7 @@ pub async fn delete_index(vault: &Vault, volume: u64) -> Result<u64, FsError> {
         }
         vault.unlink(dir, &item.name).await?;
     }
-    vault.rmdir(volume, OsStr::new(INDEX_DIR)).await?;
+    vault.rmdir(root, OsStr::new(INDEX_DIR)).await?;
     Ok(bytes)
 }
 
