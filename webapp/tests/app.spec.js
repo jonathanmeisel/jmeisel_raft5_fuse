@@ -1946,6 +1946,17 @@ test("photos are found by where and when they were taken, and rides by where the
   await expect(lisbon.getByRole("option")).toContainText("trips/IMG_0412.jpg");
   await expect(lisbon).toContainText("Every file these filters keep, newest first.");
 
+  // With meaning, the query labeller reads what no rule covers: "shots"
+  // for photos.
+  const shots = await search(page, "shots from our trip to lisbon");
+  await expect(shots.getByRole("button", { name: "Remove filter: Photos" })).toBeVisible(SLOW);
+  await expect(shots.getByRole("button", { name: "Remove filter: Lisbon" })).toBeVisible();
+  await expect(shots.getByRole("option")).toContainText("trips/IMG_0412.jpg", SLOW);
+
+  // What a query asks to be without isn't searched for, and says so.
+  const without = await search(page, "photos from lisbon without cats");
+  await expect(without).toContainText("Search can't leave out “cats” yet", SLOW);
+
   const vermont = await search(page, "rides in vermont");
   await expect(vermont.getByRole("option")).toHaveCount(1, SLOW);
   await expect(vermont.getByRole("option")).toContainText("trips/morning.gpx");
@@ -2260,7 +2271,8 @@ test("memory during a search, reported", async ({ browser }) => {
   writeFileSync(new URL("../test-results/memory.json", import.meta.url), JSON.stringify(report, null, 2));
   // Budgets, with headroom over what was measured (2026-11-25: the models
   // 85 MB, the session's module 16–22 MB, the renderer about 360–400 MB
-  // during a search; before this work, 1,180 MB). A headless renderer's
+  // during a search; before this work, 1,180 MB). The query labeller adds
+  // its layers to the models, about 8 MB (its file's size). A headless renderer's
   // whole-process numbers move by tens of MB between runs.
   const mb = (n) => n / 1048576;
   expect(mb(during.workers.embed.modelWasm)).toBeLessThan(110);

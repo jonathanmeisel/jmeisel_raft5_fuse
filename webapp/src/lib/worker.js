@@ -194,7 +194,7 @@ function openChannel(user) {
 function joined(user, { early }) {
   for (const [name, bytes] of early.splice(0)) fs.storeUpdated(name, bytes);
   searchPrefix = `${config.fsId}/${user}/`;
-  fs.setSearchTools({ embed, cacheGet, cachePut, cacheKeep, clip: clipQuery });
+  fs.setSearchTools({ embed, cacheGet, cachePut, cacheKeep, clip: clipQuery, label });
   navigator.locks.request(`raft5fs:${config.fsId}:${user}:prune`, () => {
     if (!fs) return null;
     prunesHere = true;
@@ -283,6 +283,10 @@ function embedCall(message) {
 
 /// The vectors of `texts` (an array of strings), as Float32Arrays.
 const embed = async (texts, query) => (await embedCall({ op: "embed", texts, query })).vectors;
+
+/// What the query labeller says of a query's tokens (`{scores, starts,
+/// count}`), or null without one.
+const label = async (text) => (await embedCall({ op: "label", text })).labels;
 
 /// A query's vector for photos (CLIP's text side), as a Float32Array.
 const clipQuery = async (text) => (await embedCall({ op: "clip", text })).vector;

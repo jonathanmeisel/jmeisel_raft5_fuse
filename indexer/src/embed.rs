@@ -67,10 +67,11 @@ pub(crate) fn load_text(
         .map_err(|e| format!("cannot load {}: {e}", m.name))
 }
 
-/// The text model, loaded on first use.
+/// The text model, loaded on first use, and its query labeller.
 pub struct TextModel {
     dir: PathBuf,
     model: OnceLock<Result<Arc<raft5fs_embed::TextModel>, String>>,
+    labeller: OnceLock<Option<Arc<raft5fs_embed::Labeller>>>,
 }
 
 impl TextModel {
@@ -79,12 +80,67 @@ impl TextModel {
         Self {
             dir,
             model: OnceLock::new(),
+            labeller: OnceLock::new(),
         }
     }
 
     /// The model in `cache_dir()`.
     pub fn cached() -> Self {
         Self::new(cache_dir())
+    }
+
+    /// The model in `cache_dir()`, one for the whole process, so that it
+    /// loads once however many parts use it.
+    pub fn shared() -> Arc<Self> {
+        static SHARED: OnceLock<Arc<TextModel>> = OnceLock::new();
+        Arc::clone(SHARED.get_or_init(|| Arc::new(Self::cached())))
+    }
+
+    /// The query labeller, if models.json pins one that clients use and it
+    /// loads.
+    fn labeller(&self) -> Option<Arc<raft5fs_embed::Labeller>> {
+        if !raft5fs_search::vector::TEXT_LABELLER {
+            return None;
+        }
+        self.labeller
+            .get_or_init(|| {
+                let m = crate::manifest::model("text");
+                let loaded = m
+                    .fetch_trained(&self.dir, "labeller")?
+                    .and_then(|path| File::open(&path).map_err(|e| e.to_string()))
+                    .and_then(|file| {
+                        let mut r = std::io::BufReader::new(file);
+                        raft5fs_embed::Labeller::load(&mut r, &m.name, true).map_err(|e| e.0)
+                    });
+                match loaded {
+                    Ok(l) => Some(Arc::new(l)),
+                    Err(e) => {
+                        eprintln!("search: queries are read by rules only: no labeller: {e}");
+                        None
+                    }
+                }
+            })
+            .clone()
+    }
+
+    /// What each word of `query` is, by the query labeller: `None`
+    /// without one, or if its words and tokens don't line up.
+    pub fn label_query(
+        &self,
+        query: &str,
+    ) -> Result<Option<Vec<raft5fs_search::query::labels::Labelled>>, String> {
+        let Some(labeller) = self.labeller() else {
+            return Ok(None);
+        };
+        let model = self.loaded()?;
+        let out = model
+            .label(&labeller, &format!("{}{query}", query_prefix()))
+            .map_err(|e| format!("{MODEL}'s labeller failed: {e}"))?;
+        Ok(raft5fs_search::query::labels::words_from_tokens(
+            query,
+            &out.word_starts,
+            &out.scores,
+        ))
     }
 
     /// Whether the model's files are here already, so that using it
@@ -185,7 +241,7 @@ pub struct Embedder(pub Arc<TextModel>);
 
 impl Embedder {
     pub fn cached() -> Self {
-        Self(Arc::new(TextModel::cached()))
+        Self(TextModel::shared())
     }
 }
 

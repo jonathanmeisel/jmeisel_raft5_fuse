@@ -79,6 +79,10 @@ pub struct SearchArgs {
     /// How many results to show.
     #[arg(long, default_value_t = 20)]
     pub limit: usize,
+    /// Read the query with the rules only, not the query labeller (to
+    /// compare them).
+    #[arg(long)]
+    pub rules: bool,
 }
 
 /// The query's vectors: for meaning, if any volume has text vectors, and
@@ -133,6 +137,27 @@ fn suggested_type(runtime: &Runtime, unknown: &[String]) -> Option<FileType> {
 
 #[cfg(not(feature = "index"))]
 fn suggested_type(_: &Runtime, _: &[String]) -> Option<FileType> {
+    None
+}
+
+/// What the query labeller says of `query`'s words, unless `rules`, or
+/// there is none.
+#[cfg(feature = "index")]
+fn labelled_query(query: &str, rules: bool) -> Option<Vec<query::labels::Labelled>> {
+    if rules {
+        return None;
+    }
+    match Embedder::cached().0.label_query(query) {
+        Ok(words) => words,
+        Err(e) => {
+            eprintln!("warning: the query is read by rules only: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(not(feature = "index"))]
+fn labelled_query(_: &str, _: bool) -> Option<Vec<query::labels::Labelled>> {
     None
 }
 
@@ -520,7 +545,22 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    let parsed = query::parse(&args.query, &vocabulary, now, utc_offset_ms());
+    let parsed = match labelled_query(&args.query, args.rules) {
+        Some(words) => query::labels::from_labels(
+            &words,
+            &vocabulary,
+            now,
+            utc_offset_ms(),
+            raft5fs_search::vector::TEXT_LABELLER_MIN_CONFIDENCE,
+        ),
+        None => query::parse(&args.query, &vocabulary, now, utc_offset_ms()),
+    };
+    if !parsed.without.is_empty() {
+        println!(
+            "Not left out: {} (search can't leave things out by meaning yet, so it didn't search for it)",
+            parsed.without.join(" ")
+        );
+    }
     let has_type = parsed
         .filter
         .terms

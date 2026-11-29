@@ -13,7 +13,8 @@
 //!   `embed(texts, query)` (the embed Worker's model), `cacheGet(key)` /
 //!   `cachePut(key, bytes)` / `cacheKeep(volume, keys)` (IndexedDB), and
 //!   `clip(text)` (a query's vector for searching photos by what they
-//!   show). The cache is raft5fs-client's `SegmentCache`.
+//!   show), and optionally `label(text)` (the query labeller's scores).
+//!   The cache is raft5fs-client's `SegmentCache`.
 //! - **The cache** keeps the segments this browser has read, sealed with
 //!   raft5fs-crypto's `local`, so a copy of the browser's files is
 //!   ciphertext without the account. Reading an index again fetches only
@@ -34,9 +35,10 @@ use raft5fs_crypto::local::{open_local, seal_local};
 use raft5fs_proto::errno;
 use raft5fs_proto::types::FsError;
 use raft5fs_search::filter::Filter;
+use raft5fs_search::query::labels::{self, LABELS, Labelled};
 use raft5fs_search::query::{self, Vocabulary, suggest};
 use raft5fs_search::record::{DocKind, Thumb};
-use raft5fs_search::vector::{CLIP_MODEL, TEXT_MODEL};
+use raft5fs_search::vector::{CLIP_MODEL, TEXT_LABELLER, TEXT_LABELLER_MIN_CONFIDENCE, TEXT_MODEL};
 use raft5fs_search::view::QueryVector;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -95,6 +97,8 @@ struct JsTools {
     /// Optional: without it, segments compacted away stay in the cache.
     cache_keep: Option<Function>,
     clip: Function,
+    /// Optional: without it, queries are read by rules only.
+    label: Option<Function>,
     identity: Arc<Identity>,
 }
 
@@ -114,6 +118,27 @@ fn js_message(e: &JsValue) -> String {
         .and_then(|m| m.as_string())
         .or_else(|| e.as_string())
         .unwrap_or_else(|| "the app's function failed".into())
+}
+
+/// What the query labeller says of each word of `query`: `None` without
+/// one, or if its answer doesn't line up with the words.
+async fn labelled(tools: &JsTools, query: &str) -> Option<Vec<Labelled>> {
+    let got = call(tools.label.as_ref()?, &[JsValue::from_str(query)])
+        .await
+        .ok()?;
+    if got.is_null() || got.is_undefined() {
+        return None;
+    }
+    let get = |k: &str| js_sys::Reflect::get(&got, &k.into()).ok();
+    let scores = get("scores")?.dyn_into::<Float32Array>().ok()?.to_vec();
+    let starts = get("starts")?.dyn_into::<Uint8Array>().ok()?.to_vec();
+    let count = get("count")?.as_f64()? as usize;
+    if count != LABELS.len() || scores.len() != starts.len() * count {
+        return None;
+    }
+    let rows: Vec<Vec<f32>> = scores.chunks(count).map(<[f32]>::to_vec).collect();
+    let starts: Vec<bool> = starts.into_iter().map(|b| b != 0).collect();
+    labels::words_from_tokens(query, &starts, &rows)
 }
 
 /// The embed Worker's model, as an `Embed`.
@@ -491,7 +516,7 @@ fn loaded_js(l: &Loaded) -> LoadedJs {
 #[wasm_bindgen]
 impl Fs {
     /// Gives search the app's functions: `tools` is an object with
-    /// `embed`, `cacheGet`, `cachePut`, `cacheKeep` and `clip` (see the top
+    /// `embed`, `cacheGet`, `cachePut`, `cacheKeep`, `clip` and `label` (see the top
     /// of `search`). Until then, search works by words only, with no cache.
     #[wasm_bindgen(js_name = setSearchTools)]
     pub fn set_search_tools(&self, tools: JsValue) -> Result<(), JsValue> {
@@ -512,6 +537,7 @@ impl Fs {
             cache_put: get("cachePut")?,
             cache_keep: get("cacheKeep").ok(),
             clip: get("clip")?,
+            label: get("label").ok(),
             identity,
         })));
         Ok(())
@@ -612,6 +638,9 @@ impl Fs {
             chips: Vec<ChipJs>,
             suggested: Vec<ChipJs>,
             listed: bool,
+            /// Words the query asks to be without, which search can't
+            /// leave out yet: not searched for.
+            without: Vec<String>,
         }
         let inner = Rc::clone(&self.0);
         promise(async move {
@@ -628,7 +657,29 @@ impl Fs {
                 vocabulary.extend(&l.opened.index.vocabulary());
                 vocabulary.add_volume(l.path.trim_start_matches('/'));
             }
-            let parsed = query::parse(&query, &vocabulary, now_ms(), utc_offset_ms());
+            // With meaning, the query labeller reads the query, where
+            // the files have text vectors (so the text model is wanted
+            // anyway); else, and if it can't, the rules.
+            let wants_text = chosen
+                .iter()
+                .any(|(_, l)| l.opened.index.has_model(TEXT_MODEL));
+            let words = match inner.tools() {
+                Ok(tools) if TEXT_LABELLER && meaning && wants_text => {
+                    labelled(&tools, &query).await
+                }
+                _ => None,
+            };
+            let parsed = match words {
+                Some(words) => labels::from_labels(
+                    &words,
+                    &vocabulary,
+                    now_ms(),
+                    utc_offset_ms(),
+                    TEXT_LABELLER_MIN_CONFIDENCE,
+                ),
+                None => query::parse(&query, &vocabulary, now_ms(), utc_offset_ms()),
+            };
+            let without = parsed.without.clone();
             let chips: Vec<ChipJs> = parsed
                 .filter
                 .terms
@@ -748,6 +799,7 @@ impl Fs {
                 chips,
                 suggested,
                 listed,
+                without,
             })
         })
     }

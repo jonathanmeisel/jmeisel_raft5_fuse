@@ -72,6 +72,9 @@
   let chipsFor = "";
   /// Whether the hits are a list of what the filters keep (no words).
   let listed = $state(false);
+  /// Words the query asks to be without, which search can't leave out
+  /// yet, so it didn't search for them.
+  let without = $state([]);
   let error = $state("");
   /// The meaning search: "" (none, or done), "asking" (whether to
   /// download the model), "loading", or a note on why it gave words only.
@@ -205,6 +208,7 @@
       results = found.hits;
       chips = found.chips;
       listed = found.listed;
+      without = found.without ?? [];
       if (!found.meaning) return;
       needed = [...(found.vectors ? ["text"] : []), ...(found.images ? ["clip"] : [])];
     } catch (e) {
@@ -241,6 +245,7 @@
       chips = found.chips;
       suggested = found.suggested;
       listed = found.listed;
+      without = found.without ?? [];
       meaning = found.meaningError ? `Searching by words only: ${found.meaningError}` : "";
     } catch (e) {
       if (mine === asked) meaning = `Searching by words only: ${e.message}`;
@@ -384,6 +389,9 @@
         <p class="note">Nothing found.</p>
       {:else if listed}
         <p class="note">Every file these filters keep, newest first.</p>
+      {/if}
+      {#if without.length}
+        <p class="note">Search can't leave out “{without.join(" ")}” yet, so it didn't search for it.</p>
       {/if}
       {#if meaning === "asking"}
         <div class="ask">

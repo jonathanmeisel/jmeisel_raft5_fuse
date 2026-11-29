@@ -71,7 +71,7 @@
         }
       ],
       "labeller": {
-        "enabled": false,
+        "enabled": true,
         "from": 8,
         "minConfidence": 0.5
       }

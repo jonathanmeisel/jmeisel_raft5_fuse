@@ -15,7 +15,7 @@ mod web {
     use std::io::{Read, Seek, SeekFrom};
 
     use js_sys::{Float32Array, Uint8Array};
-    use raft5fs_embed::{GivenRows, NoRows, Pooling, TextModel, TextOptions};
+    use raft5fs_embed::{GivenRows, Labeller, NoRows, Pooling, TextModel, TextOptions};
     use sha2::Digest;
     use wasm_bindgen::prelude::*;
 
@@ -60,9 +60,10 @@ mod web {
         JsError::new(&e.0)
     }
 
-    /// A text model, ready to embed queries.
+    /// A text model, ready to embed queries, and its query labeller once
+    /// given.
     #[wasm_bindgen]
-    pub struct Model(TextModel);
+    pub struct Model(TextModel, Option<Labeller>);
 
     #[wasm_bindgen]
     impl Model {
@@ -84,7 +85,55 @@ mod web {
             let mut body = JsBytes { bytes: body, at: 0 };
             let model = TextModel::load(&mut body, tokenizer, Box::new(NoRows), options)
                 .map_err(failure)?;
-            Ok(Model(model))
+            Ok(Model(model, None))
+        }
+
+        /// Loads the query labeller from `bytes` (`labeller.gguf`'s), made
+        /// for the text model named `base` (models.json's name).
+        #[wasm_bindgen(js_name = setLabeller)]
+        pub fn set_labeller(&mut self, bytes: Uint8Array, base: &str) -> Result<(), JsError> {
+            let mut r = JsBytes { bytes, at: 0 };
+            self.1 = Some(Labeller::load(&mut r, base, false).map_err(failure)?);
+            Ok(())
+        }
+
+        /// How many labels the labeller gives: the length of each row of
+        /// `label`. 0 without a labeller.
+        #[wasm_bindgen(js_name = labelCount)]
+        pub fn label_count(&self) -> usize {
+            self.1.as_ref().map_or(0, |l| l.labels().len())
+        }
+
+        /// For each token of `text`, 1 if it starts a word, else 0.
+        #[wasm_bindgen(js_name = wordStarts)]
+        pub fn word_starts(&self, text: &str) -> Vec<u8> {
+            self.0
+                .ids(text)
+                .iter()
+                .map(|&id| u8::from(self.0.starts_word(id)))
+                .collect()
+        }
+
+        /// Each token of `text`'s label probabilities, one row after
+        /// another (`labelCount()` in each), given `rows` as for `embed`.
+        pub fn label(
+            &self,
+            text: &str,
+            ids: Vec<u32>,
+            rows: Vec<u8>,
+        ) -> Result<Float32Array, JsError> {
+            let labeller = self
+                .1
+                .as_ref()
+                .ok_or_else(|| JsError::new("no labeller is loaded"))?;
+            let given = GivenRows {
+                ids,
+                bytes: rows,
+                row: self.0.row_bytes(),
+            };
+            let out = self.0.label_with(labeller, text, &given).map_err(failure)?;
+            let flat: Vec<f32> = out.scores.into_iter().flatten().collect();
+            Ok(Float32Array::from(flat.as_slice()))
         }
 
         /// The token ids the model reads for `text`.

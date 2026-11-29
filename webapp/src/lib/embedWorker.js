@@ -14,9 +14,13 @@
 //   memory. Without OPFS (some private windows), the table is held in
 //   memory instead.
 // - What goes before a query or a passage comes from models.json.
+// - The text model's query labeller (models.text.labeller), when
+//   models.json switches it on, loads with the text model; if it can't,
+//   the model works without it, and queries are read by rules only.
 //
 // Messages: {id, op: "embed", texts, query} → {id, vectors}; {id, op:
-// "clip", text} → {id, vector}; {id, op: "state"} → {id, state: {text,
+// "clip", text} → {id, vector}; {id, op: "label", text} → {id, labels:
+// {scores, starts, count} or null}; {id, op: "state"} → {id, state: {text,
 // clip: {ready, loading, cached}, loaded, total}}, and {id, op: "memory"},
 // at once. A failure answers {id, error}.
 import initEmbed, { Model, Sha256, memoryBytes } from "../wasm/raft5fs_embed_web.js";
@@ -210,16 +214,40 @@ async function load(key) {
   embedReady ??= initEmbed().then((e) => (embedExports = e));
   await embedReady;
   const m = MODELS[key];
-  const [body, tokenizer, rows] = await Promise.all([file(key, "body"), file(key, "tokenizer"), table(key)]);
+  const [body, tokenizer, rows, labeller] = await Promise.all([
+    file(key, "body"),
+    file(key, "tokenizer"),
+    table(key),
+    m.files.labeller ? file(key, "labeller").catch(() => null) : null,
+  ]);
   const model = new Model(body, tokenizer, m.pooling, m.maxTokens);
+  let labels = false;
+  if (labeller) {
+    try {
+      model.setLabeller(labeller, m.name);
+      labels = true;
+    } catch {}
+  }
   const size = model.rowBytes();
+  /// The ids of the word table's rows that `text` needs, and those rows.
+  async function given(text) {
+    const ids = model.rowIds(text);
+    const parts = await Promise.all(Array.from(ids, (id) => rows.read(id * size, (id + 1) * size)));
+    const bytes = new Uint8Array(ids.length * size);
+    parts.forEach((p, i) => bytes.set(new Uint8Array(p), i * size));
+    return [ids, bytes];
+  }
   return {
     async embed(text) {
-      const ids = model.rowIds(text);
-      const parts = await Promise.all(Array.from(ids, (id) => rows.read(id * size, (id + 1) * size)));
-      const bytes = new Uint8Array(ids.length * size);
-      parts.forEach((p, i) => bytes.set(new Uint8Array(p), i * size));
+      const [ids, bytes] = await given(text);
       return model.embed(text, ids, bytes);
+    },
+    /// Each token's label probabilities (`count` a token), and which
+    /// tokens start words; null without a labeller.
+    async label(text) {
+      if (!labels) return null;
+      const [ids, bytes] = await given(text);
+      return { scores: model.label(text, ids, bytes), starts: model.wordStarts(text), count: model.labelCount() };
     },
   };
 }
@@ -238,7 +266,11 @@ async function pruneCache() {
   try {
     const cache = await caches.open(CACHE);
     const wanted = new Set(
-      Object.keys(MODELS).flatMap((m) => ["body", "tokenizer"].map((f) => cacheKey(m, f))),
+      Object.keys(MODELS).flatMap((m) =>
+        Object.keys(MODELS[m].files)
+          .filter((f) => f !== "table")
+          .map((f) => cacheKey(m, f)),
+      ),
     );
     for (const request of await cache.keys()) {
       if (!wanted.has(request.url)) await cache.delete(request);
@@ -312,6 +344,11 @@ onmessage = ({ data: { id, op, texts, query, text } }) => {
   }
   queue = queue.then(async () => {
     try {
+      if (op === "label") {
+        const labels = await (await use("text")).label(MODELS.text.query + text);
+        postMessage({ id, labels }, labels ? [labels.scores.buffer] : []);
+        return;
+      }
       if (op === "clip") {
         const vector = await (await use("clip")).embed(text);
         postMessage({ id, vector }, [vector.buffer]);

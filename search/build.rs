@@ -54,6 +54,18 @@ fn main() {
         .unwrap();
         writeln!(out, "pub const {prefix}_Z: f32 = {:?};", num("z") as f32).unwrap();
     }
+    // The query labeller (models.text.labeller): whether clients use it,
+    // and how sure it must be of a span for the span to filter.
+    let labeller = &model("text")["labeller"];
+    let enabled = labeller["enabled"].as_bool().unwrap_or(false);
+    let sure = labeller["minConfidence"].as_f64().unwrap_or(1.0);
+    writeln!(out, "pub const TEXT_LABELLER: bool = {enabled};").unwrap();
+    writeln!(
+        out,
+        "pub const TEXT_LABELLER_MIN_CONFIDENCE: f32 = {:?};",
+        sure as f32
+    )
+    .unwrap();
     let words = model("text")["search"]["minWords"]
         .as_u64()
         .expect("text's search.minWords");
