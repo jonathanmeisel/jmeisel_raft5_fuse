@@ -240,7 +240,7 @@ fn resolve(
             let kind = match name {
                 "DATE_ADDED" => DateKind::Added,
                 "DATE_MODIFIED" => DateKind::Modified,
-                _ => DateKind::Taken,
+                _ => DateKind::Date,
             };
             let whole = |w: &[&str]| {
                 dates::read(w, today)
@@ -533,7 +533,7 @@ mod tests {
                 ],
             ),
             (
-                "type:photo taken:2026-08 place:\"New York City\"".into(),
+                "type:photo date:2026-08 place:\"New York City\"".into(),
                 "cats".into(),
                 vec![]
             )
@@ -568,7 +568,7 @@ mod tests {
                 &["SORT", "TYPE", "NEG", "-", "DATE_TAKEN"]
             )
             .0,
-            "type:pdf -taken:2020 sort:newest"
+            "type:pdf -date:2020 sort:newest"
         );
     }
 
@@ -607,7 +607,7 @@ mod tests {
     fn a_date_cut_in_two_reads_as_one() {
         assert_eq!(
             read("thanksgiving 2024", &["DATE_TAKEN", "DATE_TAKEN"]).0,
-            "taken:2024-11-28..2024-12-01"
+            "date:2024-11-28..2024-12-01"
         );
         let mut words = labelled(
             "photos thanksgiving 2024",
@@ -619,7 +619,7 @@ mod tests {
         let p = from_labels(&words, &vocab(), NOW, 0, 0.5);
         assert_eq!(
             p.filter.to_string(),
-            "type:photo taken:2024-11-28..2024-12-01"
+            "type:photo date:2024-11-28..2024-12-01"
         );
     }
 

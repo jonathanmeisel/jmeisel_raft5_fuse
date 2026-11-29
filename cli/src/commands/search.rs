@@ -65,7 +65,7 @@ pub struct IndexArgs {
 #[command(verbatim_doc_comment)]
 pub struct SearchArgs {
     /// What to look for: words, and filters such as `type:photo`,
-    /// `place:PT`, `taken:2024-06..2024-09`, `size:>10MB`, `by:alice` or
+    /// `place:PT`, `date:2024-06..2024-09`, `size:>10MB`, `by:alice` or
     /// `-type:pdf` (SETUP.txt section 15 lists them all).
     pub query: String,
     /// Leave out a filter the query was read as, by its id (as the

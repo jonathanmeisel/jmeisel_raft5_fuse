@@ -447,12 +447,12 @@
   },
   {
    "query": "lisbon 2024",
-   "filter": "place:Lisbon taken:2024",
+   "filter": "place:Lisbon date:2024",
    "text": ""
   },
   {
    "query": "photos from portugal in 2024",
-   "filter": "type:photo place:PT taken:2024",
+   "filter": "type:photo place:PT date:2024",
    "text": ""
   },
   {
@@ -467,32 +467,32 @@
   },
   {
    "query": "photos from 2019",
-   "filter": "type:photo taken:2019",
+   "filter": "type:photo date:2019",
    "text": ""
   },
   {
    "query": "photos 2019",
-   "filter": "type:photo taken:2019",
+   "filter": "type:photo date:2019",
    "text": ""
   },
   {
    "query": "pdfs from last year",
-   "filter": "type:pdf taken:2025",
+   "filter": "type:pdf date:2025",
    "text": ""
   },
   {
    "query": "photos from last summer",
-   "filter": "type:photo taken:2026-06..2026-08",
+   "filter": "type:photo date:2026-06..2026-08",
    "text": ""
   },
   {
    "query": "photos from this summer",
-   "filter": "type:photo taken:2026-06..2026-08",
+   "filter": "type:photo date:2026-06..2026-08",
    "text": ""
   },
   {
    "query": "christmas 2021",
-   "filter": "taken:2021-12-24..2021-12-26",
+   "filter": "date:2021-12-24..2021-12-26",
    "text": ""
   },
   {
@@ -502,87 +502,87 @@
   },
   {
    "query": "photos from christmas",
-   "filter": "type:photo taken:2025-12-24..2025-12-26",
+   "filter": "type:photo date:2025-12-24..2025-12-26",
    "text": ""
   },
   {
    "query": "thanksgiving 2024",
-   "filter": "taken:2024-11-28..2024-12-01",
+   "filter": "date:2024-11-28..2024-12-01",
    "text": ""
   },
   {
    "query": "easter 2024",
-   "filter": "taken:2024-03-29..2024-04-01",
+   "filter": "date:2024-03-29..2024-04-01",
    "text": ""
   },
   {
    "query": "halloween 2023",
-   "filter": "taken:2023-10-31",
+   "filter": "date:2023-10-31",
    "text": ""
   },
   {
    "query": "new year's eve 2019",
-   "filter": "taken:2019-12-31",
+   "filter": "date:2019-12-31",
    "text": ""
   },
   {
    "query": "valentine's day 2024",
-   "filter": "taken:2024-02-14",
+   "filter": "date:2024-02-14",
    "text": ""
   },
   {
    "query": "photos from yesterday",
-   "filter": "type:photo taken:2026-11-26",
+   "filter": "type:photo date:2026-11-26",
    "text": ""
   },
   {
    "query": "today",
-   "filter": "taken:2026-11-27",
+   "filter": "date:2026-11-27",
    "text": ""
   },
   {
    "query": "this week",
-   "filter": "taken:2026-11-23..2026-11-29",
+   "filter": "date:2026-11-23..2026-11-29",
    "text": ""
   },
   {
    "query": "last week",
-   "filter": "taken:2026-11-16..2026-11-22",
+   "filter": "date:2026-11-16..2026-11-22",
    "text": ""
   },
   {
    "query": "last month",
-   "filter": "taken:2026-10",
+   "filter": "date:2026-10",
    "text": ""
   },
   {
    "query": "photos from 3 years ago",
-   "filter": "type:photo taken:2023",
+   "filter": "type:photo date:2023",
    "text": ""
   },
   {
    "query": "videos from the last 3 months",
-   "filter": "type:video taken:2026-08-28..2026-11-27",
+   "filter": "type:video date:2026-08-28..2026-11-27",
    "text": ""
   },
   {
    "query": "march 2022",
-   "filter": "taken:2022-03",
+   "filter": "date:2022-03",
    "text": ""
   },
   {
    "query": "march 5 2022",
-   "filter": "taken:2022-03-05",
+   "filter": "date:2022-03-05",
    "text": ""
   },
   {
    "query": "photos from march",
-   "filter": "type:photo taken:2026-03",
+   "filter": "type:photo date:2026-03",
    "text": ""
   },
   {
    "query": "photos from december",
-   "filter": "type:photo taken:2025-12",
+   "filter": "type:photo date:2025-12",
    "text": ""
   },
   {
@@ -602,97 +602,97 @@
   },
   {
    "query": "photos between 2018 and 2020",
-   "filter": "type:photo taken:2018..2020",
+   "filter": "type:photo date:2018..2020",
    "text": ""
   },
   {
    "query": "from 2018 to 2020",
-   "filter": "taken:2018..2020",
+   "filter": "date:2018..2020",
    "text": ""
   },
   {
    "query": "2018-2020",
-   "filter": "taken:2018..2020",
+   "filter": "date:2018..2020",
    "text": ""
   },
   {
    "query": "since 2020",
-   "filter": "taken:2020..",
+   "filter": "date:2020..",
    "text": ""
   },
   {
    "query": "after 2015",
-   "filter": "taken:2016..",
+   "filter": "date:2016..",
    "text": ""
   },
   {
    "query": "before 2010",
-   "filter": "taken:..2009",
+   "filter": "date:..2009",
    "text": ""
   },
   {
    "query": "photos from the 90s",
-   "filter": "type:photo taken:1990..1999",
+   "filter": "type:photo date:1990..1999",
    "text": ""
   },
   {
    "query": "the 1980s",
-   "filter": "taken:1980..1989",
+   "filter": "date:1980..1989",
    "text": ""
   },
   {
    "query": "summer 2019",
-   "filter": "taken:2019-06..2019-08",
+   "filter": "date:2019-06..2019-08",
    "text": ""
   },
   {
    "query": "winter 2020",
-   "filter": "taken:2020-12..2021-02",
+   "filter": "date:2020-12..2021-02",
    "text": ""
   },
   {
    "query": "2024-06-12",
-   "filter": "taken:2024-06-12",
+   "filter": "date:2024-06-12",
    "text": ""
   },
   {
    "query": "6/12/2024",
-   "filter": "taken:2024-06-12",
+   "filter": "date:2024-06-12",
    "text": ""
   },
   {
    "query": "last weekend",
-   "filter": "taken:2026-11-21..2026-11-22",
+   "filter": "date:2026-11-21..2026-11-22",
    "text": ""
   },
   {
    "query": "a month ago",
-   "filter": "taken:2026-10",
+   "filter": "date:2026-10",
    "text": ""
   },
   {
    "query": "past two weeks",
-   "filter": "taken:2026-11-14..2026-11-27",
+   "filter": "date:2026-11-14..2026-11-27",
    "text": ""
   },
   {
    "query": "tax return 2023",
-   "filter": "taken:2023",
+   "filter": "date:2023",
    "text": "tax return"
   },
   {
    "query": "2023 tax return",
-   "filter": "taken:2023",
+   "filter": "date:2023",
    "text": "tax return"
   },
   {
    "query": "w2 2023",
-   "filter": "taken:2023",
+   "filter": "date:2023",
    "text": "w2"
   },
   {
    "query": "2000 photos",
-   "filter": "taken:2000 type:photo",
+   "filter": "date:2000 type:photo",
    "text": ""
   },
   {
@@ -922,7 +922,7 @@
   },
   {
    "query": "photos not from 2020",
-   "filter": "type:photo -taken:2020",
+   "filter": "type:photo -date:2020",
    "text": ""
   },
   {

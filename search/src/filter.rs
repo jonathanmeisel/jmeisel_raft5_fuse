@@ -1,7 +1,7 @@
 //! Filters: which files a search may return, by their facts. A filter is
 //! a list of terms, written as `key:value` words in a query:
 //!
-//! - `type:photo`, `activity:ride`, `taken:2024-06..2024-09`,
+//! - `type:photo`, `activity:ride`, `date:2024-06..2024-09`,
 //!   `added:2026-03..`, `modified:..2020`, `place:PT`, `place:"New York"`,
 //!   `near:38.72,-9.14,25km`, `by:alice`, `size:>10MB`, `length:<5min`,
 //!   `pages:>10`, `distance:>50km`, `climb:>1000m`, `camera:iphone`,
@@ -597,7 +597,9 @@ fn activity_of_name(s: &str) -> Option<Activity> {
 pub enum Clause {
     Type(FileType),
     Activity(Activity),
-    Taken(Dates),
+    /// When it happened: taken (photos, videos), recorded, ridden;
+    /// else when it last changed.
+    Date(Dates),
     Added(Dates),
     Modified(Dates),
     /// A country code (two capital letters), or a town, region or country
@@ -627,7 +629,7 @@ impl Clause {
         match self {
             Clause::Type(_) => "type",
             Clause::Activity(_) => "activity",
-            Clause::Taken(_) => "taken",
+            Clause::Date(_) => "date",
             Clause::Added(_) => "added",
             Clause::Modified(_) => "modified",
             Clause::Place(_) => "place",
@@ -646,7 +648,7 @@ impl Clause {
         match self {
             Clause::Type(t) => FileType::of(f) == *t,
             Clause::Activity(a) => f.kind == DocKind::Track && f.meta.activity == *a,
-            Clause::Taken(d) => d.keeps(f.taken_ms(), offset_ms),
+            Clause::Date(d) => d.keeps(f.taken_ms(), offset_ms),
             Clause::Added(d) => d.keeps(f.added_ms(), offset_ms),
             Clause::Modified(d) => d.keeps(f.modified_ms(), offset_ms),
             Clause::Place(p) => place_keeps(p, f.meta),
@@ -690,7 +692,7 @@ impl Clause {
                 Activity::Walk => "Walks".to_string(),
                 _ => "Other activities".to_string(),
             },
-            Clause::Taken(d) => format!("Taken {}", dates_label(d)),
+            Clause::Date(d) => capitalised(&dates_label(d)),
             Clause::Added(d) => format!("Added {}", dates_label(d)),
             Clause::Modified(d) => format!("Changed {}", dates_label(d)),
             Clause::Place(p) => p.clone(),
@@ -736,6 +738,14 @@ fn day_label(d: &Day) -> String {
         (Some(m), None) => format!("{} {}", MONTH_ABBR[m as usize - 1], d.year),
         _ => d.year.to_string(),
     }
+}
+
+/// `s` with its first letter in capitals.
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 fn dates_label(d: &Dates) -> String {
@@ -789,7 +799,7 @@ pub struct Term {
     pub clause: Clause,
     pub not: bool,
     /// What its chip says, if not what `Clause::label` gives: the words
-    /// the query used ("Taken last summer"), or a country's name.
+    /// the query used ("Last summer"), or a country's name.
     pub shown: Option<String>,
 }
 
@@ -979,7 +989,7 @@ fn parse_term(word: &str) -> Option<Parsed> {
         }
         "type" => Clause::Type(FileType::of_name(&lower)?),
         "activity" => Clause::Activity(activity_of_name(&lower)?),
-        "taken" => Clause::Taken(dates()?),
+        "date" => Clause::Date(dates()?),
         "added" => Clause::Added(dates()?),
         "modified" => Clause::Modified(dates()?),
         "place" => Clause::Place(value.to_string()),
@@ -1034,7 +1044,7 @@ impl fmt::Display for Term {
         match &self.clause {
             Clause::Type(t) => write!(f, "{key}:{}", t.name()),
             Clause::Activity(a) => write!(f, "{key}:{}", activity_name(*a)),
-            Clause::Taken(d) | Clause::Added(d) | Clause::Modified(d) => write!(f, "{key}:{d}"),
+            Clause::Date(d) | Clause::Added(d) | Clause::Modified(d) => write!(f, "{key}:{d}"),
             Clause::Place(p) => write!(f, "{key}:{}", quoted(p)),
             Clause::Near { lat, lon, km } => write!(f, "{key}:{lat:.4},{lon:.4},{km}km"),
             Clause::By(s) | Clause::Camera(s) | Clause::In(s) | Clause::Volume(s) => {
@@ -1110,7 +1120,7 @@ pub fn describe(r: &Row) -> Vec<(&'static str, String)> {
         format!("{:?} (type:{})", r.kind, FileType::of(&facts).name()),
     )];
     if r.when_ms > 0 {
-        out.push(("Taken", utc_text(r.when_ms)));
+        out.push(("Date", utc_text(r.when_ms)));
     }
     if m.added_ms > 0 {
         out.push(("Added", utc_text(m.added_ms)));
@@ -1290,16 +1300,16 @@ mod tests {
         // Modified 2025-01-02; no date of its own, so taken falls back.
         let f = facts_of("a.txt", DocKind::Text, &meta);
         for yes in [
-            "taken:2025",
-            "taken:2025-01",
-            "taken:2025-01-02",
+            "date:2025",
+            "date:2025-01",
+            "date:2025-01-02",
             "modified:2024..2025",
             "added:..2025-01-02",
-            "taken:2025-01-02..",
+            "date:2025-01-02..",
         ] {
             assert!(filter(yes).keeps(&f), "{yes}");
         }
-        for no in ["taken:2024", "taken:2025-01-03..", "modified:..2025-01-01"] {
+        for no in ["date:2024", "date:2025-01-03..", "modified:..2025-01-01"] {
             assert!(!filter(no).keeps(&f), "{no}");
         }
         // Late on the 1st in UTC is the 2nd five hours east.
@@ -1307,8 +1317,8 @@ mod tests {
             when_ms: (days_from_civil(2025, 1, 1) * 86_400_000 + 22 * 3_600_000) as u64,
             ..f
         };
-        let (east, _) = Filter::parse_syntax("taken:2025-01-02", 5 * 3_600_000);
-        assert!(east.keeps(&late) && !filter("taken:2025-01-02").keeps(&late));
+        let (east, _) = Filter::parse_syntax("date:2025-01-02", 5 * 3_600_000);
+        assert!(east.keeps(&late) && !filter("date:2025-01-02").keeps(&late));
     }
 
     #[test]
@@ -1382,10 +1392,10 @@ mod tests {
             "type:photo",
             "-type:pdf",
             "activity:ride",
-            "taken:2024-06..2024-09",
+            "date:2024-06..2024-09",
             "added:2026-03..",
             "modified:..2020",
-            "taken:2024-06-12",
+            "date:2024-06-12",
             "place:PT",
             "place:\"New York\"",
             "near:38.7200,-9.1400,25km",
@@ -1411,7 +1421,7 @@ mod tests {
         assert_eq!(f.to_string(), "type:pdf sort:newest");
         for bad in [
             "type:fish",
-            "taken:2024-13",
+            "date:2024-13",
             "size:big",
             "near:91,0",
             "is:fun",
@@ -1502,7 +1512,7 @@ mod tests {
         };
         let lines: std::collections::HashMap<&str, String> = describe(&row).into_iter().collect();
         assert_eq!(lines["Indexed as"], "Photo (type:photo)");
-        assert_eq!(lines["Taken"], "2024-06-12 09:15 UTC");
+        assert_eq!(lines["Date"], "2024-06-12 09:15 UTC");
         assert_eq!(lines["Place"], "Lisbon, Portugal (PT)");
         assert_eq!(lines["Position"], "38.7223, -9.1393");
         assert_eq!(lines["Camera"], "Apple iPhone 13");
@@ -1520,8 +1530,8 @@ mod tests {
     fn chips_say_what_terms_do() {
         let label = |s: &str| filter(s).terms[0].label();
         assert_eq!(label("type:photo"), "Photos");
-        assert_eq!(label("taken:2026-06..2026-09"), "Taken Jun 2026 – Sep 2026");
-        assert_eq!(label("taken:2024"), "Taken in 2024");
+        assert_eq!(label("date:2026-06..2026-09"), "Jun 2026 – Sep 2026");
+        assert_eq!(label("date:2024"), "In 2024");
         assert_eq!(label("added:2026-03.."), "Added since Mar 2026");
         assert_eq!(label("-type:pdf"), "Not PDFs");
         assert_eq!(label("activity:ride"), "Rides");

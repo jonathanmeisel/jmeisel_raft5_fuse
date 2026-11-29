@@ -1685,7 +1685,7 @@ fn plain_english_finds_photos_by_where_they_were_taken() {
     assert_eq!(
         find("photos from portugal in 2024"),
         (
-            "type:photo place:PT taken:2024".into(),
+            "type:photo place:PT date:2024".into(),
             vec!["lisbon.jpg".into()]
         )
     );

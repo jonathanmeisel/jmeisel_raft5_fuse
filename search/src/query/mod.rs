@@ -1,6 +1,6 @@
 //! Plain English queries into filters: "photos from guatemala last
 //! summer" (in November 2026) is `type:photo place:GT
-//! taken:2026-06..2026-08`, with the text
+//! date:2026-06..2026-08`, with the text
 //! left over to search ("pictures of volcanoes" searches "volcanoes").
 //!
 //! - Words are matched by rules and word lists (`lexicon`), and dates by
@@ -377,7 +377,8 @@ fn normal(raw: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DateKind {
-    Taken,
+    /// When it happened (`date:`).
+    Date,
     Added,
     Modified,
 }
@@ -386,7 +387,7 @@ fn date_kind(words: &[Word], lex: &Lexicon) -> DateKind {
     words
         .iter()
         .find_map(|w| lex.date_verbs(&w.norm))
-        .unwrap_or(DateKind::Taken)
+        .unwrap_or(DateKind::Date)
 }
 
 fn term(clause: Clause, shown: Option<String>) -> Term {
@@ -602,11 +603,20 @@ fn plain_word(w: &str, rest: &[&str], lex: &Lexicon, today: Today) -> bool {
 
 fn date_term(d: Dates, kind: DateKind, said: &str) -> Term {
     let (clause, verb) = match kind {
-        DateKind::Taken => (Clause::Taken(d), "Taken"),
-        DateKind::Added => (Clause::Added(d), "Added"),
-        DateKind::Modified => (Clause::Modified(d), "Changed"),
+        DateKind::Date => (Clause::Date(d), None),
+        DateKind::Added => (Clause::Added(d), Some("Added")),
+        DateKind::Modified => (Clause::Modified(d), Some("Changed")),
     };
-    let shown = (!said.is_empty()).then(|| format!("{verb} {said}"));
+    // As typed, after the verb if any: "Last summer", "Added last week".
+    let shown = (!said.is_empty()).then(|| match verb {
+        Some(verb) => format!("{verb} {said}"),
+        None => {
+            let mut c = said.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
+        }
+    });
     term(clause, shown)
 }
 
@@ -773,7 +783,7 @@ mod tests {
         assert_eq!(
             parsed("pictures of volcanoes in guatemala last summer"),
             (
-                "type:photo place:GT taken:2026-06..2026-08".into(),
+                "type:photo place:GT date:2026-06..2026-08".into(),
                 "of volcanoes".into()
             )
         );
@@ -839,7 +849,7 @@ mod tests {
         assert_eq!(parsed("2000 km ride"), ("".into(), "2000 km ride".into()));
         assert_eq!(
             parsed("tax return 2023"),
-            ("taken:2023".into(), "tax return".into())
+            ("date:2023".into(), "tax return".into())
         );
     }
 
@@ -847,6 +857,6 @@ mod tests {
     fn chips_say_what_was_typed() {
         let p = parse("photos from guatemala last summer", &vocab(), NOW, 0);
         let labels: Vec<String> = p.filter.terms.iter().map(Term::label).collect();
-        assert_eq!(labels, ["Photos", "Guatemala", "Taken last summer"]);
+        assert_eq!(labels, ["Photos", "Guatemala", "Last summer"]);
     }
 }
