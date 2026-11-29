@@ -73,6 +73,22 @@ pub struct Generation {
 }
 
 impl Generation {
+    /// Puts `base` (a folder's path) before every file's path, and builds
+    /// the path index again: for a partition's index, read as part of its
+    /// volume.
+    pub fn rebase(&mut self, base: &str) {
+        if base.is_empty() {
+            return;
+        }
+        let mut paths = Paths::default();
+        for (i, r) in self.rows.iter_mut().enumerate() {
+            r.path = format!("{base}/{}", r.path);
+            paths.add(i, &r.path);
+        }
+        paths.settle();
+        self.paths = paths;
+    }
+
     /// The pieces `load` reads: records and centres.
     pub fn resident(header: &Header) -> Vec<PieceId> {
         header

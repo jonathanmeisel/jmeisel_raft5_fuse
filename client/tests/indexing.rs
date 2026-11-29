@@ -16,6 +16,7 @@ use raft5fs_client::session::{Session, SessionConfig};
 use raft5fs_client::vault::{VIRTUAL_ROOT, Vault};
 use raft5fs_proto::errno;
 use raft5fs_search::INDEX_DIR;
+use raft5fs_search::filter::Filter;
 use raft5fs_search::manifest::{IndexerId, Manifest};
 use raft5fs_search::view::{Hit, QueryVector};
 use raft5fs_testkit::{Backend, TEST_CHUNK_SIZE, TESTER, credentials, fs_tls};
@@ -351,6 +352,61 @@ fn a_folder_granted_later_leaves_its_volumes_index() {
         }]
     );
     assert_eq!(search(&backend, &carol, notes, "receipts").len(), 2);
+}
+
+#[test]
+fn a_volumes_partitions_are_read_as_one() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    backend.enrol("carol");
+    let tester = vault(&backend, TESTER);
+    let (v, notes) = volume(&backend, &tester);
+    let rt = &backend.runtime;
+    rt.block_on(tester.grant(notes, "carol", false, OsStr::new("notes")))
+        .unwrap();
+    pass(&backend, &tester, v, new_id(), PassKind::Auto).unwrap();
+    let read = |who: &Vault, top: u64| -> Vec<Opened> {
+        rt.block_on(open::partitions_at(who, top))
+            .unwrap()
+            .into_iter()
+            .filter_map(|(root, base)| {
+                rt.block_on(open::open_at(
+                    who,
+                    root,
+                    &base,
+                    Arc::new(MemoryCache::default()),
+                    &mut |_, _| {},
+                ))
+                .unwrap()
+            })
+            .collect()
+    };
+    let find = |opened: &[Opened], query: &str, filter: Option<&Filter>| -> Vec<String> {
+        let all: Vec<&Opened> = opened.iter().collect();
+        rt.block_on(open::search(&all, query, None, None, 10, filter))
+            .into_iter()
+            .map(|(_, h)| h.path)
+            .collect()
+    };
+    assert_eq!(
+        rt.block_on(open::partitions_at(&tester, v)).unwrap(),
+        [(v, String::new()), (notes, "notes".to_string())]
+    );
+    let whole = read(&tester, v);
+    // Paths from the volume's top, though notes has an index of its own.
+    assert_eq!(find(&whole, "receipts", None), ["notes/tax.txt"]);
+    assert!(find(&whole, "notes", None).contains(&"notes/tax.txt".to_string()));
+    let (in_notes, _) = Filter::parse_syntax("in:notes", 0);
+    assert_eq!(find(&whole, "receipts", Some(&in_notes)), ["notes/tax.txt"]);
+    let within = Filter {
+        within: Some("notes".into()),
+        ..Filter::default()
+    };
+    assert_eq!(find(&whole, "receipts", Some(&within)), ["notes/tax.txt"]);
+    // Whoever notes is granted to reads its partition, from there.
+    let carol = vault(&backend, "carol");
+    let hers = read(&carol, notes);
+    assert_eq!(hers.len(), 1);
+    assert_eq!(find(&hers, "receipts", None), ["tax.txt"]);
 }
 
 #[test]

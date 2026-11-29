@@ -248,6 +248,18 @@ pub enum Entry {
 }
 
 impl Entry {
+    /// Puts `base` (a folder's path) before its path, if it has one.
+    pub fn rebase(&mut self, base: &str) {
+        if base.is_empty() {
+            return;
+        }
+        match self {
+            Entry::Record(r) => r.path = format!("{base}/{}", r.path),
+            Entry::Moved { path, .. } => *path = format!("{base}/{path}"),
+            Entry::Gone { .. } => {}
+        }
+    }
+
     pub fn ino(&self) -> u64 {
         match self {
             Entry::Record(r) => r.ino,

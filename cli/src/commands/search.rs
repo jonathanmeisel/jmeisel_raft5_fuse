@@ -274,25 +274,36 @@ pub fn index(connect: &ConnectArgs, args: IndexArgs) -> Outcome {
     let mut failed = false;
     if args.status {
         for (label, ino) in volumes {
-            match runtime.block_on(open_volume(&vault, ino)) {
-                Ok(None) => println!("{label}: not indexed yet"),
-                Ok(Some(opened)) => {
-                    let p = &opened.progress;
+            match runtime.block_on(open_all(&vault, ino)) {
+                Ok(parts) if parts.is_empty() => println!("{label}: not indexed yet"),
+                Ok(parts) => {
+                    let p = parts
+                        .iter()
+                        .map(|o| &o.progress)
+                        .max_by_key(|p| p.updated_ms)
+                        .expect("a partition");
                     let by = p
                         .updated_by
                         .as_ref()
                         .map(|(user, device)| format!(" by {user} on {device}"))
                         .unwrap_or_default();
-                    let view = &opened.index;
-                    let (photos, seen) = view.photos(CLIP_MODEL);
+                    let files: usize = parts.iter().map(|o| o.index.len()).sum();
+                    let (photos, seen) = parts
+                        .iter()
+                        .map(|o| o.index.photos(CLIP_MODEL))
+                        .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
                     let pictures = if photos > 0 {
                         format!(", {photos} photos ({seen} searchable by what they show)")
                     } else {
                         String::new()
                     };
+                    let split = if parts.len() > 1 {
+                        format!(" in {} indexes (folders shared on their own)", parts.len())
+                    } else {
+                        String::new()
+                    };
                     println!(
-                        "{label}: {} files{pictures}; last indexed {}{by}",
-                        view.len(),
+                        "{label}: {files} files{pictures}{split}; last indexed {}{by}",
                         ago(p.updated_ms)
                     );
                 }
@@ -530,12 +541,12 @@ fn show(connect: &ConnectArgs, path: &str) -> Outcome {
         .max_by_key(|(_, l)| l.len())
         .map(|(&ino, l)| (ino, l.trim_matches('/').to_string()))
         .ok_or_else(|| format!("{path} isn't a file in one of your volumes"))?;
-    let opened = match runtime.block_on(open_volume(&vault, volume)) {
-        Ok(Some(o)) => o,
-        Ok(None) => return Err(format!("{label} has no search index yet")),
+    let opened = match runtime.block_on(open_all(&vault, volume)) {
+        Ok(o) if !o.is_empty() => o,
+        Ok(_) => return Err(format!("{label} has no search index yet")),
         Err(e) => return Err(format!("cannot read the index of {label}: {e}")),
     };
-    let Some(row) = opened.index.row(ino) else {
+    let Some(row) = opened.iter().find_map(|o| o.index.row(ino)) else {
         println!("{path}: not in the index yet (a native device's next pass indexes it)");
         return Ok(1);
     };
@@ -569,15 +580,48 @@ async fn open_volume(
     vault: &Vault,
     volume: u64,
 ) -> Result<Option<Opened>, raft5fs_proto::types::FsError> {
+    open_partition(vault, volume, "").await
+}
+
+/// The index at folder `root`, with `base` (its path below what is read)
+/// before its paths.
+async fn open_partition(
+    vault: &Vault,
+    root: u64,
+    base: &str,
+) -> Result<Option<Opened>, raft5fs_proto::types::FsError> {
     let cache: Arc<dyn SegmentCache> = cache_base()
         .and_then(|base| disk_cache(vault, &base))
         .unwrap_or_else(|| Arc::new(MemoryCache::default()));
-    open::open(vault, volume, cache, &mut |done, all| {
+    open::open_at(vault, root, base, cache, &mut |done, all| {
         if all > 64 << 20 && done < all {
             eprint!("\rdownloading the index: {}%", done * 100 / all.max(1));
         }
     })
     .await
+}
+
+/// Every index to read for what is shared at `top` (a volume, or a folder
+/// in one): the one there and each partition below it.
+async fn open_all(vault: &Vault, top: u64) -> Result<Vec<Opened>, raft5fs_proto::types::FsError> {
+    let parts = open::partitions_at(vault, top).await?;
+    let opened = futures_util::future::join_all(
+        parts
+            .iter()
+            .map(|(root, base)| open_partition(vault, *root, base)),
+    )
+    .await;
+    let mut out = Vec::new();
+    for o in opened {
+        match o {
+            Ok(Some(o)) => out.push(o),
+            Ok(None) => {}
+            // A partition's folder gone since its parent listed it.
+            Err(e) if e.errno == errno::ENOENT => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
 }
 
 pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
@@ -591,20 +635,20 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
             .map_err(|e| format!("cannot list what is shared with this account: {e}"))?;
         Ok(grants.into_iter().map(|g| g.ino).collect())
     })?;
-    // Every volume's index at once: a load mostly waits on the servers.
+    // Every volume's indexes at once (each partition's): a load mostly
+    // waits on the servers.
     let opened = runtime.block_on(futures_util::future::join_all(
-        volumes.iter().map(|(_, ino)| open_volume(&vault, *ino)),
+        volumes.iter().map(|(_, ino)| open_all(&vault, *ino)),
     ));
     let mut views = Vec::new();
     for ((label, _), opened) in volumes.iter().zip(opened) {
         let opened = match opened {
-            Ok(Some(o)) => o,
-            Ok(None) => continue,
-            // A folder inside a volume, or one this account can't read.
+            Ok(o) => o,
+            // One this account can't read.
             Err(e) if e.errno == errno::EACCES || e.errno == errno::EINVAL => continue,
             Err(e) => return Err(format!("cannot read the index of {label}: {e}")),
         };
-        views.push((label, opened));
+        views.extend(opened.into_iter().map(|o| (label, o)));
     }
     if views.is_empty() {
         return Err("no volume here has a search index yet: run `raft5fs index`".into());

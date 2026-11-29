@@ -38,9 +38,13 @@ pub type Downloaded<'a> = &'a mut (dyn FnMut(u64, u64) + Send);
 #[cfg(target_arch = "wasm32")]
 pub type Downloaded<'a> = &'a mut dyn FnMut(u64, u64);
 
-/// A volume's index, open to search.
+/// A volume's index, or one partition's, open to search.
 pub struct Opened {
+    /// The folder whose index it is: the volume's top, or a partition's.
     pub volume: u64,
+    /// That folder's path from the top of what is read (a volume, or a
+    /// grant): before every file's path here. Empty at the top.
+    pub base: String,
     /// Where its pieces are kept.
     pub cache: Arc<dyn SegmentCache>,
     pub index: Index,
@@ -60,6 +64,7 @@ impl Opened {
     pub fn empty(volume: u64, cache: Arc<dyn SegmentCache>) -> Self {
         Self {
             volume,
+            base: String::new(),
             cache,
             index: Index::new(None, View::default()),
             progress: Progress::default(),
@@ -180,6 +185,18 @@ pub async fn open(
     cache: Arc<dyn SegmentCache>,
     progress: Downloaded<'_>,
 ) -> Result<Option<Opened>, FsError> {
+    open_at(vault, volume, "", cache, progress).await
+}
+
+/// `open`, for the index at folder `volume`, with `base` (that folder's
+/// path from the top of what is read) before every path in it.
+pub async fn open_at(
+    vault: &Vault,
+    volume: u64,
+    base: &str,
+    cache: Arc<dyn SegmentCache>,
+    progress: Downloaded<'_>,
+) -> Result<Option<Opened>, FsError> {
     let c = cache.as_ref();
     let Some(loaded) = load_with(vault, volume, false, Some(c), &HashSet::new(), None).await?
     else {
@@ -188,14 +205,21 @@ pub async fn open(
     let generation = match &loaded.header {
         Some(h) => {
             fetch_generation(vault, volume, &loaded.files, h, c, progress).await?;
-            Some(Arc::new(generation_of(volume, h, c).await?))
+            let mut g = generation_of(volume, h, c).await?;
+            g.rebase(base);
+            Some(Arc::new(g))
         }
         None => None,
     };
+    let entries = loaded.entries.into_values().map(|mut e| {
+        e.rebase(base);
+        e
+    });
     let opened = Opened {
         volume,
+        base: base.to_string(),
         cache: Arc::clone(&cache),
-        index: Index::new(generation, View::new(loaded.entries.into_values())),
+        index: Index::new(generation, View::new(entries)),
         progress: view::progress(&loaded.manifests),
         header: loaded.header,
         recent: loaded.keys.into_iter().collect(),
@@ -230,13 +254,40 @@ pub async fn refresh(
     let same = loaded.header.as_ref().map(|h| h.id) == opened.header.as_ref().map(|h| h.id);
     if same && !loaded.reset {
         let mut opened = opened;
+        for e in &mut delta {
+            e.rebase(&opened.base);
+        }
         opened.index.add_recent(delta);
         opened.progress = view::progress(&loaded.manifests);
         opened.recent = loaded.keys.into_iter().collect();
         return Ok(Some(opened));
     }
-    let fresh = open(vault, opened.volume, cache, progress).await?;
+    let fresh = open_at(vault, opened.volume, &opened.base, cache, progress).await?;
     Ok(fresh)
+}
+
+/// The partitions to read from folder `top` (a volume's top, or a folder
+/// granted): the one there and every one below it, each as its folder and
+/// that folder's path below `top`, top first.
+pub async fn partitions_at(vault: &Vault, top: u64) -> Result<Vec<(u64, String)>, FsError> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut todo = vec![(top, String::new())];
+    while let Some((root, base)) = todo.pop() {
+        if !seen.insert(root) {
+            continue;
+        }
+        for c in super::partitions::children_of(vault, root).await? {
+            let path = if base.is_empty() {
+                c.path
+            } else {
+                format!("{base}/{}", c.path)
+            };
+            todo.push((c.ino, path));
+        }
+        out.push((root, base));
+    }
+    Ok(out)
 }
 
 /// Searches `opened` as one, best first, loading each piece a query needs
