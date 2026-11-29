@@ -3490,7 +3490,9 @@ dependencies = [
 name = "raft5fs-eval"
 version = "0.1.0"
 dependencies = [
+ "candle-core",
  "flate2",
+ "raft5fs-embed",
  "raft5fs-indexer",
  "raft5fs-search",
  "raft5fs-wire",

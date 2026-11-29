@@ -285,6 +285,12 @@ fn single(words: &[&str], today: Today, cued: bool) -> Option<(Dates, usize)> {
             let sat = monday(today.0) + 5 - 7 * back;
             return Some((span(sat, sat + 1), 2));
         }
+        // "last august": the last one that has ended; "this august":
+        // this year's.
+        if let Some(m) = w1.and_then(month_of) {
+            let y = if back == 0 || m < tm { ty } else { ty - 1 };
+            return Some((one(Day::month(y, m)), 2));
+        }
         if let Some(s) = w1.filter(|w| is_season(w)) {
             let d = if back == 0 {
                 season(s, if s == "winter" && tm <= 2 { ty - 1 } else { ty })?
@@ -666,6 +672,9 @@ mod tests {
         assert_eq!(whole("this year"), "2026");
         assert_eq!(whole("last year"), "2025");
         assert_eq!(whole("last weekend"), "2026-11-21..2026-11-22");
+        assert_eq!(whole("last august"), "2026-08");
+        assert_eq!(whole("last november"), "2025-11");
+        assert_eq!(whole("this march"), "2026-03");
         assert_eq!(whole("3 years ago"), "2023");
         assert_eq!(whole("a month ago"), "2026-10");
         assert_eq!(whole("last 3 months"), "2026-08-28..2026-11-27");

@@ -167,7 +167,7 @@ impl Generation {
         for (i, r) in rows.iter().enumerate() {
             paths.add(i, &r.path);
             by_ino.insert(r.ino, i as u32);
-            vocabulary.add_meta(&r.meta);
+            vocabulary.add_located(&r.meta, r.at);
         }
         paths.settle();
         rows.shrink_to_fit();
@@ -345,7 +345,7 @@ impl Index {
             .map(|g| g.vocabulary.clone())
             .unwrap_or_default();
         for r in self.recent.live_records() {
-            v.add_meta(&r.extra.meta);
+            v.add_located(&r.extra.meta, r.extra.at);
         }
         v
     }

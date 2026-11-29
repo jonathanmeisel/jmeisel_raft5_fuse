@@ -1234,6 +1234,18 @@ over, by rules that know English:
   where kept  in my taxes folder, in CS101 (a volume or group)
   order       newest, oldest
 
+Where the text model is at hand (searching by meaning, in the CLI and
+in the browser), a small trained model, the query labeller (about 8 MB,
+downloaded with the text model), reads the query instead of the rules:
+it labels each word (a type, a date, a place, a person, a camera, a
+size, what to look for, ...), and the rules' code turns the labels into
+the same filters. It reads phrasings no rule was written for ("shots
+from our trip to lisbon"). The rules still give the first, instant
+reading in the browser, and the reading wherever the labeller isn't
+there; `raft5fs search --rules` uses them only, to compare. Words a
+query asks to be without ("photos without cats") are not searched for,
+since search can't yet leave things out by meaning; it says so.
+
 A word the rules aren't sure of stays a search word: "nice sunset" looks
 for a nice sunset, "sunset in nice" for a sunset in Nice (if the volume
 has photos from there). The web app shows each filter as a chip above

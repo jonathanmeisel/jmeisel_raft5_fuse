@@ -17,6 +17,9 @@ sha2 = "0.10"
 ureq = "3"
 
 [dev-dependencies]
+# The labeller's training (examples/train_labeller.rs).
+raft5fs-embed = { workspace = true, features = ["train"] }
+candle-core = { version = "0.11.1", default-features = false }
 flate2 = "1"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }

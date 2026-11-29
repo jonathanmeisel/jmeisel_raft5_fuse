@@ -104,7 +104,12 @@ pub static ENGLISH: Lexicon = Lexicon {
         (&["voice", "notes"], T(F::Audio)),
         (&["slide", "decks"], T(F::Presentation)),
         (&["gps", "tracks"], T(F::Track)),
+        (&["word", "docs"], T(F::Document)),
+        (&["excel", "files"], T(F::Spreadsheet)),
         (&["photos"], T(F::Photo)),
+        (&["photographs"], T(F::Photo)),
+        (&["footage"], T(F::Video)),
+        (&["powerpoints"], T(F::Presentation)),
         (&["photo"], T(F::Photo)),
         (&["pictures"], T(F::Photo)),
         (&["picture"], T(F::Photo)),
@@ -348,6 +353,24 @@ pub static ENGLISH: Lexicon = Lexicon {
         "hasselblad",
     ],
 };
+
+/// The place name (folded, as the places table names it) that a
+/// common short name stands for: "nyc" for New York City.
+pub fn place_alias(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "nyc" | "manhattan" => "new york city",
+        "la" | "l.a." => "los angeles",
+        "sf" | "san fran" => "san francisco",
+        "dc" | "d.c." | "washington dc" => "washington",
+        "vegas" => "las vegas",
+        "philly" => "philadelphia",
+        "nola" => "new orleans",
+        "rio" => "rio de janeiro",
+        "cdmx" => "mexico city",
+        "bcn" => "barcelona",
+        _ => return None,
+    })
+}
 
 /// Other names for a country, folded: "usa" for US.
 pub fn country_aliases(code: &str) -> &'static [&'static str] {

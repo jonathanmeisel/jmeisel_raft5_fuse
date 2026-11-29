@@ -197,6 +197,20 @@ impl Tokenizer {
         self.pieces.len()
     }
 
+    /// Whether piece `id` starts a word: Unigram's pieces that start one
+    /// begin with "▁", and WordPiece's pieces that don't begin with "##".
+    /// The start and end tokens start none.
+    pub fn starts_word(&self, id: u32) -> bool {
+        if id == self.start || id == self.end || id as usize >= self.pieces.len() {
+            return false;
+        }
+        let piece = self.pieces.get(id);
+        match self.kind {
+            Kind::Unigram { .. } => piece.starts_with(SPACE.to_string().as_bytes()),
+            Kind::WordPiece { .. } => !piece.starts_with(b"##"),
+        }
+    }
+
     /// The ids of `text`, between the start and end ids, at most `most`
     /// in all (the first ones of the text are kept).
     pub fn encode(&self, text: &str, most: usize) -> Vec<u32> {

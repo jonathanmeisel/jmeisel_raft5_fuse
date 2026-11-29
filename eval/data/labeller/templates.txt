@@ -1,0 +1,188 @@
+# Query templates for the labeller's training data. Literal words are
+# labelled O; {KIND} or {KIND:bank} is a span of that kind from that
+# bank (eval/examples/build_query_data.rs). {O:filler} is filler words.
+{TYPE:type}
+{TEXT:text}
+{TYPE:type} of {TEXT:text}
+{TYPE:type} with {TEXT:text}
+{TYPE:type} showing {TEXT:text}
+{TEXT:text} {TYPE:type}
+{O:filler} {TYPE:type} of {TEXT:text}
+{O:filler} {TEXT:text}
+{TYPE:type} from {PLACE:place}
+{TYPE:type} in {PLACE:place}
+{TYPE:type} taken in {PLACE:place}
+{TYPE:type} near {NEAR:near}
+{TYPE:type} around {NEAR:near}
+{TYPE:type} close to {NEAR:near}
+{PLACE:place} {TYPE:type}
+{TEXT:text} in {PLACE:place}
+{TEXT:text} near {NEAR:near}
+{TEXT:text} from {PLACE:place}
+trip to {PLACE:place}
+our trip to {PLACE:place}
+{TYPE:type} from our trip to {PLACE:place}
+{TYPE:type} from the trip to {PLACE:place}
+{TYPE:type} {DATE_TAKEN:date}
+{TYPE:type} taken {DATE_TAKEN:date}
+{TYPE:type} from {DATE_TAKEN:date}
+{TEXT:text} {DATE_TAKEN:date}
+{TYPE:type} of {TEXT:text} {DATE_TAKEN:date}
+{TYPE:type} of {TEXT:text} taken {DATE_TAKEN:date}
+{TYPE:type} of {TEXT:text} taken {DATE_TAKEN:date} in {PLACE:place}
+{TYPE:type} of {TEXT:text} in {PLACE:place} {DATE_TAKEN:date}
+{TYPE:type} of {TEXT:text} near {NEAR:near} {DATE_TAKEN:date}
+{TYPE:type} {DATE_TAKEN:date} in {PLACE:place}
+{TYPE:type} in {PLACE:place} {DATE_TAKEN:date}
+{TYPE:type} from {PLACE:place} {DATE_TAKEN:date}
+{PLACE:place} {DATE_TAKEN:date}
+{PLACE:place} {TYPE:type} {DATE_TAKEN:date}
+{TEXT:text} in {PLACE:place} {DATE_TAKEN:date}
+{O:filler} {TYPE:type} from {PLACE:place}
+{O:filler} {TYPE:type} {DATE_TAKEN:date}
+{O:filler} {TYPE:type} of {TEXT:text} from {PLACE:place}
+{TYPE:type} added {DATE_ADDED:date}
+{TYPE:type} uploaded {DATE_ADDED:date}
+files added {DATE_ADDED:date}
+{TYPE:type} i added {DATE_ADDED:date}
+{TYPE:type} shared {DATE_ADDED:date}
+{TYPE:type} saved {DATE_ADDED:date}
+{TYPE:type} edited {DATE_MODIFIED:date}
+{TYPE:type} changed {DATE_MODIFIED:date}
+{TYPE:type} modified {DATE_MODIFIED:date}
+{TYPE:type} updated {DATE_MODIFIED:date}
+{TYPE:type} i worked on {DATE_MODIFIED:date}
+{TEXT:text} edited {DATE_MODIFIED:date}
+{TYPE:type} by {PERSON:person}
+{TYPE:type} from {PERSON:person}
+{PERSON:person_s} {TYPE:type}
+{TYPE:type} {PERSON:person} uploaded
+{TYPE:type} {PERSON:person} added
+{TYPE:type} {PERSON:person} shared
+{TYPE:type} uploaded by {PERSON:person}
+{TYPE:type} added by {PERSON:person}
+{TYPE:type} shared by {PERSON:person}
+anything {PERSON:person} uploaded {DATE_ADDED:date}
+{TYPE:type} {PERSON:person} uploaded {DATE_ADDED:date}
+{TYPE:type} of {TEXT:text} uploaded by {PERSON:person}
+{TYPE:type} of {TEXT:person}
+{TYPE:type} with {TEXT:person}
+{TYPE:type} taken with {CAMERA:camera}
+{TYPE:type} taken on {CAMERA:camera}
+{TYPE:type} shot on {CAMERA:camera}
+{TYPE:type} shot with {CAMERA:camera}
+{TYPE:type} from {CAMERA:camera}
+{CAMERA:camera} {TYPE:type}
+{TYPE:type} of {TEXT:text} shot on {CAMERA:camera}
+{TYPE:type} taken with {CAMERA:camera} in {PLACE:place}
+{TYPE:type} taken with {CAMERA:camera} {DATE_TAKEN:date}
+{TYPE:type} {MEASURE:measure}
+{TYPE:type} {MEASURE:measure} {DATE_TAKEN:date}
+{TYPE:type} {MEASURE:measure} in {PLACE:place}
+{TYPE:type} in {PLACE:place} {MEASURE:measure}
+{TYPE:type} of {TEXT:text} {MEASURE:measure}
+{TEXT:text} {TYPE:type} {MEASURE:measure}
+{TYPE:type} in my {FOLDER:folder} folder
+{TEXT:text} in my {FOLDER:folder} folder
+{TEXT:text} in the {FOLDER:folder} folder
+{TYPE:type} in the folder {FOLDER:folder}
+{TEXT:text} in {VOLUME:volume}
+{TYPE:type} in {VOLUME:volume}
+{TYPE:type} of {TEXT:text} in {VOLUME:volume}
+{SORT:sort} {TYPE:type}
+{SORT:sort} {TYPE:type} of {TEXT:text}
+{SORT:sort} {TYPE:type} from {PLACE:place}
+{SORT:sort} {TEXT:text}
+{TYPE:type} {SORT:sort} first
+{TYPE:type} {NEG:neg} {TYPE:type}
+{TYPE:type} {NEG:neg} from {PLACE:place}
+{TYPE:type} {NEG:neg} from {DATE_TAKEN:date}
+{TYPE:type} {NEG:neg} {TEXT:text}
+{TYPE:type} {NEG:neg} {TEXT:text} in them
+{TYPE:type} {NEG:neg} {TEXT:text} taken {DATE_TAKEN:date}
+{TYPE:type} {NEG:neg} {TEXT:text} in {PLACE:place}
+{TYPE:type} from {PLACE:place} {NEG:neg} {TEXT:text}
+{TEXT:text} {NEG:neg} {TEXT:text}
+files {NEG:neg} {TYPE:type}
+{TYPE:type} {NEG:neg} by {PERSON:person}
+{TYPE:type} from {PLACE:place} or {PLACE:place}
+{TYPE:type} in {PLACE:place} and {PLACE:place}
+{TYPE:type} and {TYPE:type}
+{TYPE:type} or {TYPE:type} from {PLACE:place}
+{TYPE:type} and {TYPE:type} {DATE_TAKEN:date}
+{TEXT:text} or {TEXT:text}
+{TYPE:type} of {TEXT:text} or {TEXT:text}
+{TEXT:tricky}
+{TYPE:type} of {TEXT:tricky}
+{TEXT:tricky} {DATE_TAKEN:date}
+{TEXT:tricky} in {PLACE:place}
+{TYPE:type} of {TEXT:tricky} in {PLACE:place}
+my {TEXT:tricky} {TYPE:type}
+{TYPE:type} {DATE_TAKEN:date} {NEG:neg} {TEXT:text}
+{TYPE:type} {DATE_TAKEN:date} by {PERSON:person}
+{TYPE:type} by {PERSON:person} from {PLACE:place}
+{TYPE:type} by {PERSON:person} taken {DATE_TAKEN:date} near {NEAR:near}
+{TYPE:type} of {TEXT:text} by {PERSON:person} {DATE_TAKEN:date}
+{TEXT:text} {TYPE:type} from {DATE_TAKEN:date}
+{TEXT:text} {TYPE:type} in {FOLDER:folder}
+{TYPE:type} about {TEXT:text}
+{TYPE:type} for {TEXT:text}
+{TYPE:type} containing {TEXT:text}
+{TYPE:type} mentioning {TEXT:text}
+{TYPE:type} about {TEXT:text} {DATE_MODIFIED:date}
+the {TYPE:type} from {PLACE:place}
+the {TYPE:type} of {TEXT:text}
+the {TYPE:type} i took in {PLACE:place}
+{TYPE:type} i took {DATE_TAKEN:date}
+{TYPE:type} we took in {PLACE:place} {DATE_TAKEN:date}
+{TYPE:type} we took on our trip to {PLACE:place}
+when we went to {PLACE:place}
+{TYPE:type} from when we went to {PLACE:place}
+{TYPE:type} from our holiday in {PLACE:place}
+{TYPE:type} from our vacation in {PLACE:place} {DATE_TAKEN:date}
+{TYPE:type} from the {TEXT:text} {DATE_TAKEN:date}
+{TYPE:type} from the {TEXT:text} in {PLACE:place}
+everything from {PLACE:place}
+everything added {DATE_ADDED:date}
+anything {DATE_TAKEN:date}
+stuff from {PLACE:place}
+{TYPE:type} please
+{TYPE:type} of {TEXT:text} please
+can you find {TYPE:type} of {TEXT:text}
+where are the {TYPE:type} from {PLACE:place}
+i need the {TEXT:text} {TYPE:type}
+i need the {TEXT:text} from {DATE_TAKEN:date}
+looking for {TYPE:type} of {TEXT:text}
+looking for {TEXT:text} near {NEAR:near}
+{TEXT:text} {DATE_TAKEN:date} {TYPE:type}
+{TYPE:type} {MEASURE:measure} {NEG:neg} {TEXT:text}
+{TYPE:type} {MEASURE:measure} by {PERSON:person}
+{SORT:sort} {TYPE:type} {PERSON:person} uploaded
+{SORT:sort} {TYPE:type} added {DATE_ADDED:date}
+{TYPE:type} {DATE_TAKEN:date} {SORT:sort} first
+{TYPE:type} of {TEXT:text} at {PLACE:place}
+{TYPE:type} at {PLACE:place}
+{TEXT:text} at {PLACE:place}
+{TYPE:type} at {NEAR:near} {DATE_TAKEN:date}
+{TYPE:type} around {NEAR:near} {DATE_TAKEN:date}
+{TYPE:type} {PLACE:place} {DATE_TAKEN:date}
+{TEXT:text} {PLACE:place}
+{PLACE:place} {TEXT:text}
+{TYPE:type} {TEXT:text} {PLACE:place}
+{TYPE:type} {TEXT:text}
+# Well-known places, and the names the tricky phrases share with them.
+{TYPE:type} from {PLACE:city}
+{TEXT:tricky} from {PLACE:city}
+{TYPE:type} in {PLACE:city} {DATE_TAKEN:date}
+{PLACE:city} {TYPE:type}
+{PLACE:city}
+{TYPE:type} of {TEXT:tricky} from {PLACE:city}
+{TYPE:type} near {NEAR:city}
+our trip to {PLACE:city}
+{DATE_TAKEN:date} in {PLACE:city}
+# Type words that say what a file shows, not what it is.
+{TYPE:type} of {TEXT:type_text}
+{TYPE:type} with {TEXT:type_text}
+{TYPE:type} showing {TEXT:type_text}
+{TYPE:type} about {TEXT:type_text}
+{TYPE:type} of {TEXT:type_text} from {PLACE:city}

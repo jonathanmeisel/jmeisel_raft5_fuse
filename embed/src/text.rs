@@ -13,6 +13,7 @@ use candle_core::{D, Device, IndexOp, Tensor};
 
 use crate::encoder::Encoder;
 use crate::gguf::Body;
+use crate::labeller::{Labelled, Labeller};
 use crate::q8::{Rows, add_row, row_bytes};
 use crate::tokenize::Tokenizer;
 use crate::{Error, Result};
@@ -152,13 +153,49 @@ impl TextModel {
         self.embed_with(texts, self.rows.as_ref())
     }
 
-    /// `embed`, with the word table's rows from `rows`: a browser reads
-    /// the rows a text needs before it embeds it (see `GivenRows`).
-    pub fn embed_with(&self, texts: &[&str], rows: &dyn Rows) -> Result<Vec<Vec<f32>>> {
-        if texts.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ids: Vec<Vec<u32>> = texts.iter().map(|t| self.ids(t)).collect();
+    /// Each token of `text` (as `ids` gives them), whether it starts a
+    /// word, and its label scores from `labeller` (probabilities, in
+    /// `labeller.labels()`'s order). The base layers run once.
+    pub fn label(&self, labeller: &Labeller, text: &str) -> Result<Labelled> {
+        self.label_with(labeller, text, self.rows.as_ref())
+    }
+
+    /// `label`, with the word table's rows from `rows`, as `embed_with`.
+    pub fn label_with(&self, labeller: &Labeller, text: &str, rows: &dyn Rows) -> Result<Labelled> {
+        let ids = self.ids(text);
+        let (words, _, mask) = self.words(std::slice::from_ref(&ids), rows)?;
+        let x = self.encoder.input(&words)?;
+        let x = self.encoder.run(&x, mask.as_ref(), 0..labeller.from())?;
+        let scores: Vec<Vec<f32>> = labeller.forward(&x, mask.as_ref())?.get(0)?.to_vec2()?;
+        Ok(Labelled {
+            word_starts: ids
+                .iter()
+                .map(|&id| self.tokenizer.starts_word(id))
+                .collect(),
+            ids,
+            scores,
+        })
+    }
+
+    /// The hidden states of `text` after the first `layers` layers (tokens,
+    /// hidden): what a labeller's own layers read, for training one.
+    pub fn hidden_after(&self, text: &str, layers: usize) -> Result<(Vec<u32>, Vec<Vec<f32>>)> {
+        let ids = self.ids(text);
+        let (words, _, mask) = self.words(std::slice::from_ref(&ids), self.rows.as_ref())?;
+        let x = self.encoder.input(&words)?;
+        let x = self.encoder.run(&x, mask.as_ref(), 0..layers)?;
+        Ok((ids, x.get(0)?.to_vec2()?))
+    }
+
+    /// Whether token `id` starts a word.
+    pub fn starts_word(&self, id: u32) -> bool {
+        self.tokenizer.starts_word(id)
+    }
+
+    /// The word rows of `ids` (batch, tokens, hidden), padded to the
+    /// longest; which tokens are real (batch, tokens); and the attention
+    /// mask for the padding, if any.
+    fn words(&self, ids: &[Vec<u32>], rows: &dyn Rows) -> Result<(Tensor, Tensor, Option<Tensor>)> {
         let b = ids.len();
         let t = ids.iter().map(Vec::len).max().unwrap_or(0).max(1);
         let h = self.encoder.hidden();
@@ -188,6 +225,17 @@ impl TextModel {
         } else {
             None
         };
+        Ok((words, keep, mask))
+    }
+
+    /// `embed`, with the word table's rows from `rows`: a browser reads
+    /// the rows a text needs before it embeds it (see `GivenRows`).
+    pub fn embed_with(&self, texts: &[&str], rows: &dyn Rows) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<Vec<u32>> = texts.iter().map(|t| self.ids(t)).collect();
+        let (words, keep, mask) = self.words(&ids, rows)?;
         let hidden = self.encoder.forward(&words, mask.as_ref())?;
         let mut pooled = match self.pooling {
             Pooling::Cls => hidden.i((.., 0, ..))?.contiguous()?,
@@ -399,5 +447,91 @@ mod tests {
         assert_eq!(ids.len(), 32);
         assert_eq!((ids[0], ids[31]), (2, 3));
         assert_eq!(m.embed(&[&long]).unwrap()[0].len(), H);
+    }
+
+    /// A labeller of one random layer after the tiny model's layer
+    /// `from`, scoring labels O, B-X and I-X, made for base `base`.
+    fn tiny_labeller(base: &str, from: usize) -> Cursor<Vec<u8>> {
+        let dev = Device::Cpu;
+        let rand = |shape: &[usize]| Tensor::randn(0f32, 0.2, shape, &dev).unwrap();
+        let ones = || Tensor::ones(H, candle_core::DType::F32, &dev).unwrap();
+        let zeros = || Tensor::zeros(H, candle_core::DType::F32, &dev).unwrap();
+        let q8 = |t: Tensor| QTensor::quantize(&t, GgmlDType::Q8_0).unwrap();
+        let f32 = |t: Tensor| QTensor::quantize(&t, GgmlDType::F32).unwrap();
+        let tensors: Vec<(String, QTensor)> = vec![
+            ("layers.0.attn.qkv.weight".into(), q8(rand(&[3 * H, H]))),
+            ("layers.0.attn.qkv.bias".into(), f32(rand(&[3 * H]))),
+            ("layers.0.attn.out.weight".into(), q8(rand(&[H, H]))),
+            ("layers.0.attn.out.bias".into(), f32(rand(&[H]))),
+            ("layers.0.ffn.up.weight".into(), q8(rand(&[2 * H, H]))),
+            ("layers.0.ffn.up.bias".into(), f32(rand(&[2 * H]))),
+            ("layers.0.ffn.down.weight".into(), q8(rand(&[H, 2 * H]))),
+            ("layers.0.ffn.down.bias".into(), f32(rand(&[H]))),
+            ("layers.0.attn_norm.weight".into(), f32(ones())),
+            ("layers.0.attn_norm.bias".into(), f32(zeros())),
+            ("layers.0.ffn_norm.weight".into(), f32(ones())),
+            ("layers.0.ffn_norm.bias".into(), f32(zeros())),
+            ("head.weight".into(), q8(rand(&[3, H]))),
+            (
+                "head.bias".into(),
+                f32(Tensor::zeros(3, candle_core::DType::F32, &dev).unwrap()),
+            ),
+        ];
+        let settings = [
+            ("raft5fs.base", Value::String(base.into())),
+            ("raft5fs.from", Value::U32(from as u32)),
+            ("raft5fs.labels", Value::String("O,B-X,I-X".into())),
+            ("raft5fs.hidden", Value::U32(H as u32)),
+            ("raft5fs.heads", Value::U32(2)),
+            ("raft5fs.eps", Value::F32(1e-12)),
+            ("raft5fs.act", Value::String("gelu".into())),
+            ("raft5fs.layers", Value::U32(1)),
+        ];
+        let meta: Vec<(&str, &Value)> = settings.iter().map(|(k, v)| (*k, v)).collect();
+        let refs: Vec<(&str, &QTensor)> = tensors.iter().map(|(n, t)| (n.as_str(), t)).collect();
+        let mut out = Cursor::new(Vec::new());
+        gguf_file::write(&mut out, &meta, &refs).unwrap();
+        out.set_position(0);
+        out
+    }
+
+    #[test]
+    fn hidden_states_part_way_up_are_the_encoders_own() {
+        let m = tiny(true, Pooling::Mean);
+        let text = "the cat sat on the mat";
+        // After every layer, pooled and made unit length: the vector.
+        let (ids, hidden) = m.hidden_after(text, 2).unwrap();
+        assert_eq!(ids, m.ids(text));
+        let mut mean = vec![0f32; H];
+        for row in &hidden {
+            for (a, b) in mean.iter_mut().zip(row) {
+                *a += b / hidden.len() as f32;
+            }
+        }
+        let len = cos(&mean, &mean).sqrt();
+        mean.iter_mut().for_each(|x| *x /= len);
+        let v = m.embed(&[text]).unwrap().remove(0);
+        assert!(cos(&mean, &v) > 0.9999, "{}", cos(&mean, &v));
+        // Part way up, they differ.
+        assert_ne!(m.hidden_after(text, 1).unwrap().1, hidden);
+    }
+
+    #[test]
+    fn a_labeller_scores_each_token_and_says_which_start_words() {
+        let m = tiny(false, Pooling::Mean);
+        let labeller = Labeller::load(&mut tiny_labeller("tiny", 1), "tiny", false).unwrap();
+        assert_eq!(labeller.labels(), ["O", "B-X", "I-X"]);
+        // "cats" is two pieces: "cat" and "##s".
+        let text = "the cats sat";
+        let l = m.label(&labeller, text).unwrap();
+        assert_eq!(l.ids, m.ids(text));
+        assert_eq!(l.scores.len(), l.ids.len());
+        for row in &l.scores {
+            assert_eq!(row.len(), 3);
+            assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-4, "{row:?}");
+        }
+        assert_eq!(l.word_starts, [false, true, true, false, true, false]);
+        // Made for another model: refused.
+        assert!(Labeller::load(&mut tiny_labeller("other", 1), "tiny", false).is_err());
     }
 }

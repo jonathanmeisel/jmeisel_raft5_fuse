@@ -180,11 +180,38 @@ impl Ffn {
     }
 }
 
-struct Layer {
+/// One encoder layer: attention, then feed-forward, each followed by a
+/// norm of its sum with its input.
+pub(crate) struct Layer {
     attn: Attention,
     attn_norm: LayerNorm,
     ffn: Ffn,
     ffn_norm: LayerNorm,
+}
+
+impl Layer {
+    /// Layer `at` ("layers.3") of `body`, with `s`'s settings.
+    pub(crate) fn load<R: Read + Seek>(
+        body: &Body,
+        r: &mut R,
+        at: &str,
+        s: &Settings,
+        dense: bool,
+    ) -> Result<Self> {
+        Ok(Self {
+            attn: Attention::load(body, r, &format!("{at}.attn"), s.heads, dense)?,
+            attn_norm: norm(body, r, &format!("{at}.attn_norm"), s.eps)?,
+            ffn: Ffn::load(body, r, &format!("{at}.ffn"), s.act, dense)?,
+            ffn_norm: norm(body, r, &format!("{at}.ffn_norm"), s.eps)?,
+        })
+    }
+
+    pub(crate) fn forward(&self, x: &Tensor, mask: Option<&Tensor>) -> Result<Tensor> {
+        let a = self.attn.forward(x, mask)?;
+        let x = self.attn_norm.forward(&(x + a)?)?;
+        let f = self.ffn.forward(&x)?;
+        Ok(self.ffn_norm.forward(&(x + f)?)?)
+    }
 }
 
 /// What an encoder's settings say about it.
@@ -231,13 +258,7 @@ impl Encoder {
         let s = Settings::read(body)?;
         let mut layers = Vec::with_capacity(s.layers);
         for i in 0..s.layers {
-            let at = format!("layers.{i}");
-            layers.push(Layer {
-                attn: Attention::load(body, r, &format!("{at}.attn"), s.heads, dense)?,
-                attn_norm: norm(body, r, &format!("{at}.attn_norm"), s.eps)?,
-                ffn: Ffn::load(body, r, &format!("{at}.ffn"), s.act, dense)?,
-                ffn_norm: norm(body, r, &format!("{at}.ffn_norm"), s.eps)?,
-            });
+            layers.push(Layer::load(body, r, &format!("layers.{i}"), &s, dense)?);
         }
         Ok(Self {
             position: body.tensor(r, "embeddings.position")?,
@@ -255,6 +276,13 @@ impl Encoder {
     /// The last hidden states of `words` (batch, tokens, hidden: each
     /// token's word embedding), with `mask` as for `Attention::forward`.
     pub(crate) fn forward(&self, words: &Tensor, mask: Option<&Tensor>) -> Result<Tensor> {
+        let x = self.input(words)?;
+        self.run(&x, mask, 0..self.layers.len())
+    }
+
+    /// What the first layer reads: `words` with their positions and type,
+    /// normalized.
+    pub(crate) fn input(&self, words: &Tensor) -> Result<Tensor> {
         let (_, t, _) = words.dims3()?;
         let s = &self.settings;
         if s.position_offset + t > s.positions {
@@ -265,12 +293,20 @@ impl Encoder {
         if let Some(types) = &self.token_type {
             x = x.broadcast_add(&types.get(0)?)?;
         }
-        x = self.norm.forward(&x)?;
-        for layer in &self.layers {
-            let a = layer.attn.forward(&x, mask)?;
-            x = layer.attn_norm.forward(&(x + a)?)?;
-            let f = layer.ffn.forward(&x)?;
-            x = layer.ffn_norm.forward(&(x + f)?)?;
+        Ok(self.norm.forward(&x)?)
+    }
+
+    /// `x` through `layers` of this encoder: a labeller shares the first
+    /// layers, then runs its own (`labeller`).
+    pub(crate) fn run(
+        &self,
+        x: &Tensor,
+        mask: Option<&Tensor>,
+        layers: std::ops::Range<usize>,
+    ) -> Result<Tensor> {
+        let mut x = x.clone();
+        for layer in &self.layers[layers] {
+            x = layer.forward(&x, mask)?;
         }
         Ok(x)
     }

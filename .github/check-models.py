@@ -6,6 +6,10 @@ The converter writes <converted>/text/<file> and <converted>/clip/<file>;
 as release assets they are named text-<file> and clip-<file>. Every file
 that models.json pins from a release must be among them, with the SHA-256
 pinned. The assets are copied into <assets>, ready to upload.
+
+A file marked `trained` (the query labeller) isn't converted: it is made
+by raft5fs-eval's train_labeller example and uploaded by hand, so it is
+left out here.
 """
 
 import hashlib
@@ -34,7 +38,7 @@ def main():
     bad = []
     for key, model in models.items():
         for f in model["files"]:
-            if "/releases/download/" not in f["url"]:
+            if "/releases/download/" not in f["url"] or f.get("trained"):
                 continue
             asset = f["url"].rsplit("/", 1)[1]
             path = made.get(asset)
