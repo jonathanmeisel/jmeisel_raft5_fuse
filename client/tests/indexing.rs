@@ -304,6 +304,56 @@ fn a_granted_folder_gets_an_index_of_its_own() {
 }
 
 #[test]
+fn a_folder_granted_later_leaves_its_volumes_index() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    backend.enrol("carol");
+    let tester = vault(&backend, TESTER);
+    let (v, notes) = volume(&backend, &tester);
+    let rt = &backend.runtime;
+    pass(&backend, &tester, v, new_id(), PassKind::Auto).unwrap();
+    assert_eq!(search(&backend, &tester, v, "receipts"), ["notes/tax.txt"]);
+    // Granted after: the next pass, which follows the log, splits it off.
+    rt.block_on(tester.grant(notes, "carol", false, OsStr::new("notes")))
+        .unwrap();
+    let stats = pass(&backend, &tester, v, new_id(), PassKind::Auto).unwrap();
+    assert!(search(&backend, &tester, v, "receipts").is_empty());
+    let carol = vault(&backend, "carol");
+    assert_eq!(search(&backend, &carol, notes, "receipts"), ["tax.txt"]);
+    assert_eq!(stats.gone, 1, "{stats:?}");
+
+    // A file moved into the partition leaves the top's index for its own.
+    write(&backend, &tester, v, "new.txt", b"new receipts, for May");
+    pass(&backend, &tester, v, new_id(), PassKind::Auto).unwrap();
+    assert_eq!(search(&backend, &tester, v, "receipts"), ["new.txt"]);
+    rt.block_on(tester.rename(
+        v,
+        OsStr::new("new.txt"),
+        notes,
+        OsStr::new("new.txt"),
+        false,
+    ))
+    .unwrap();
+    pass(&backend, &tester, v, new_id(), PassKind::Auto).unwrap();
+    assert!(search(&backend, &tester, v, "receipts").is_empty());
+    let mut in_notes = search(&backend, &carol, notes, "receipts");
+    in_notes.sort();
+    assert_eq!(in_notes, ["new.txt", "tax.txt"]);
+
+    // The partition's folder renamed: the top's walk finds it again.
+    rt.block_on(tester.rename(v, OsStr::new("notes"), v, OsStr::new("papers"), false))
+        .unwrap();
+    pass(&backend, &tester, v, new_id(), PassKind::Auto).unwrap();
+    assert_eq!(
+        rt.block_on(partitions::children_of(&tester, v)).unwrap(),
+        [partitions::Child {
+            ino: notes,
+            path: "papers".into()
+        }]
+    );
+    assert_eq!(search(&backend, &carol, notes, "receipts").len(), 2);
+}
+
+#[test]
 fn log_passes_find_changes_without_a_walk() {
     let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
     let rt = &backend.runtime;

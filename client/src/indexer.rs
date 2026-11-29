@@ -1574,6 +1574,20 @@ async fn run_pass(
     if claimed {
         pass.retire_due().await?;
     }
+    // A partition new below this one (a folder granted since): its files
+    // are its own now, and its pass indexes them.
+    for child in &planned.new {
+        let prefix = format!("{}/", child.path);
+        let under: Vec<u64> = pass
+            .files
+            .iter()
+            .filter(|(_, k)| k.path.starts_with(&prefix))
+            .map(|(&ino, _)| ino)
+            .collect();
+        for ino in under {
+            pass.gone(ino).await?;
+        }
+    }
     let mut full = kind == PassKind::Full
         || so_far.full_walk_ms == 0
         || started.saturating_sub(so_far.full_walk_ms) > FULL_WALK_EVERY_MS;
@@ -1594,10 +1608,14 @@ async fn run_pass(
         cursor = log.first().map_or(cursor, |a| a.at_ms.max(cursor));
         pass.authors = authors_of(&log);
         // A folder that moved changes the paths of everything in it, and the
-        // log does not list those: walk instead.
-        full = log
-            .iter()
-            .any(|a| a.kind == Kind::Directory && a.op == ActivityOp::Renamed);
+        // log does not list those: walk instead. Not for one inside a
+        // partition below, whose pass walks.
+        full = log.iter().any(|a| {
+            a.kind == Kind::Directory
+                && a.op == ActivityOp::Renamed
+                && !pass.subroots.contains(&a.parent)
+                && !a.path.iter().any(|f| pass.subroots.contains(f))
+        });
         if !full {
             let mut seen = HashSet::new();
             for a in &log {
