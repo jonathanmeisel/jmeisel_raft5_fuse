@@ -230,6 +230,28 @@ fn a_first_pass_walks_and_search_finds_text_tracks_and_names() {
 }
 
 #[test]
+fn a_walk_leaves_out_every_index_folder() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, notes) = volume(&backend, &tester);
+    let rt = &backend.runtime;
+    // An index folder below the top, as a partition has.
+    let below = rt
+        .block_on(tester.mkdir(notes, OsStr::new(INDEX_DIR), 0o700))
+        .unwrap()
+        .ino;
+    write(
+        &backend,
+        &tester,
+        below,
+        "x.txt",
+        b"receipts in an index file",
+    );
+    pass(&backend, &tester, v, new_id(), PassKind::Full).unwrap();
+    assert_eq!(search(&backend, &tester, v, "receipts"), ["notes/tax.txt"]);
+}
+
+#[test]
 fn log_passes_find_changes_without_a_walk() {
     let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
     let rt = &backend.runtime;

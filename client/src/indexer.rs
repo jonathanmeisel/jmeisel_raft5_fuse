@@ -60,6 +60,7 @@ mod cache;
 #[cfg(not(target_arch = "wasm32"))]
 mod compaction;
 pub mod open;
+pub mod partitions;
 #[cfg(not(target_arch = "wasm32"))]
 mod spill;
 
@@ -1310,7 +1311,8 @@ impl Pass<'_> {
             let mut files = Vec::new();
             for item in items {
                 let name = name_text(&item.name);
-                if dir == self.volume && name == INDEX_DIR {
+                // Any index's folder, this one's or a partition's below.
+                if name == INDEX_DIR {
                     continue;
                 }
                 let path = if prefix.is_empty() {
