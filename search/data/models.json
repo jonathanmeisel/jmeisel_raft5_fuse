@@ -1,5 +1,5 @@
 {
-  "about": "Every model search uses, pinned: the one place to change one (see search/src/vector.rs, 'Changing a model'). Native clients (raft5fs-indexer) and the web app (embedWorker.js, scripts/fetch-models.mjs) read it, and raft5fs-search turns names, sizes and thresholds into its constants when it builds (search/build.rs). The files are raft5fs-embed's: converted from their sources by its `convert` example (the models workflow checks them) and attached to a release (embed/MODELS-NOTICE.txt gives their sources and licences). Each file: its role, where it comes from, its SHA-256 and size, which clients use it, and for the web app the size of the pieces it is cut into (under GitHub Pages' 100 MB a file; 0 for whole). Each model also gives: its vectors' size (dims); the models it replaces, whose vectors devices make again; what goes before a query and a passage; how its vector is pooled (cls, mean); the most tokens it reads; and how search tells a match from a miss (search: floor, margin from the best match, z: how far above the mean of a query's scores, and for text minWords, the fewest words a chunk needs to be embedded), measured as search/src/view.rs says.",
+  "about": "Every model search uses, pinned: the one place to change one (see search/src/vector.rs, 'Changing a model'). Native clients (raft5fs-indexer) and the web app (embedWorker.js, scripts/fetch-models.mjs) read it, and raft5fs-search turns names, sizes and thresholds into its constants when it builds (search/build.rs). The files are raft5fs-embed's: converted from their sources by its `convert` example (the models workflow checks them) and attached to a release (embed/MODELS-NOTICE.txt gives their sources and licences). Each file: its role, where it comes from, its SHA-256 and size, which clients use it, and for the web app the size of the pieces it is cut into (under GitHub Pages' 100 MB a file; 0 for whole). Each model also gives: its vectors' size (dims); the models it replaces, whose vectors devices make again; what goes before a query and a passage; how its vector is pooled (cls, mean); the most tokens it reads; and how search tells a match from a miss (search: floor, margin from the best match, z: how far above the mean of a query's scores, and for text minWords, the fewest words a chunk needs to be embedded), measured as search/src/view.rs says. A file marked trained (the text model's query labeller, labeller.gguf) is not converted: raft5fs-eval's train_labeller example makes it, and it is uploaded by hand; clients work without it, reading queries by rules only. The text model's labeller says whether clients use it (enabled), how many of the model's layers it shares (from), and how sure it must be of a span to filter by it (minConfidence), chosen on the dev queries by raft5fs-eval's compare_labeller example.",
   "models": {
     "text": {
       "name": "multilingual-e5-small-q8_0@614241f",
@@ -55,8 +55,26 @@
             "native",
             "web"
           ]
+        },
+        {
+          "role": "labeller",
+          "local": "labeller.gguf",
+          "url": "https://github.com/jonathanmeisel/jmeisel_raft5_fuse/releases/download/models-2026-11-29/text-labeller.gguf",
+          "sha256": "28cea45d1b7555fb123af91494e1b89ccb2682fb17ff605f416d4e52233023ff",
+          "size": 7615520,
+          "piece": 0,
+          "clients": [
+            "native",
+            "web"
+          ],
+          "trained": true
         }
-      ]
+      ],
+      "labeller": {
+        "enabled": false,
+        "from": 8,
+        "minConfidence": 0.5
+      }
     },
     "clip": {
       "name": "mclip-vit-b32-q8_0@58edf8c+327ab67",

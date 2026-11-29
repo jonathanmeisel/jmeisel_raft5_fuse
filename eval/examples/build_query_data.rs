@@ -120,6 +120,18 @@ fn fill(
     out
 }
 
+/// Whether caption `c` stops in the middle ("a macro shot of"): such
+/// text would teach that a cue word ("from") belongs to the text.
+fn ends_unfinished(c: &str) -> bool {
+    const OPEN: &[&str] = &[
+        "a", "an", "the", "of", "with", "by", "on", "and", "in", "at", "to", "from", "for", "its",
+        "their", "his", "her", "two", "some",
+    ];
+    c.split_whitespace()
+        .last()
+        .is_none_or(|w| OPEN.contains(&w))
+}
+
 fn main() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/data/labeller");
     let banks: Banks = serde_json::from_str(
@@ -143,6 +155,14 @@ fn main() {
     for b in ["town", "region", "country", "place_alias"] {
         place.extend(banks.get(b).cloned().unwrap_or_default());
     }
+    // Well-known places and countries come up often: they are what people
+    // type most, and some are words too ("turkey", "nice").
+    for _ in 0..10 {
+        place.extend(names.countries.iter().cloned());
+    }
+    for _ in 0..20 {
+        place.extend(banks["city"].iter().cloned());
+    }
     banks.insert("place".into(), place.clone());
     banks.insert("near".into(), place);
     let possessive: Vec<String> = banks["person"].iter().map(|p| format!("{p}'s")).collect();
@@ -158,7 +178,8 @@ fn main() {
                 .queries
                 .iter()
                 .filter(|q| q.set == "xm-en-short")
-                .map(|q| q.text.to_lowercase()),
+                .map(|q| q.text.to_lowercase())
+                .filter(|c| !ends_unfinished(c)),
         );
     }
     let templates: Vec<String> = std::fs::read_to_string(format!("{root}/templates.txt"))

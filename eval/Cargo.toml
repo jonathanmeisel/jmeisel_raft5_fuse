@@ -15,6 +15,9 @@ ureq = "3"
 
 # The corpus builder (examples/build_corpus.rs) embeds with the real models.
 [dev-dependencies]
+# The labeller's training (examples/train_labeller.rs).
+raft5fs-embed = { workspace = true, features = ["train"] }
+candle-core = { version = "0.11.1", default-features = false }
 raft5fs-indexer = { workspace = true }
 flate2 = "1"
 tar = "0.4"

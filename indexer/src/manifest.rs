@@ -3,7 +3,7 @@
 //! native clients; the web app reads the same file.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -51,6 +51,11 @@ pub struct File {
     pub size: u64,
     /// "native", "web": the clients that use it.
     pub clients: Vec<String>,
+    /// Made here by training (the query labeller), not converted, and
+    /// uploaded by hand: the model works without it, so it is fetched on
+    /// its own (`fetch_trained`) and a failure only leaves it out.
+    #[serde(default)]
+    pub trained: bool,
 }
 
 /// The manifest, read the first time it is asked for.
@@ -86,20 +91,37 @@ impl Model {
     /// model downloads nothing.
     pub fn is_in(&self, dir: &Path) -> bool {
         self.native()
+            .filter(|f| !f.trained)
             .all(|f| file_matches(&dir.join(&f.local), &f.sha256))
     }
 
-    /// Puts every native file in `dir`: downloads each one that isn't there,
-    /// or isn't the file it should be.
+    /// Puts every native file but the trained ones in `dir`: downloads
+    /// each one that isn't there, or isn't the file it should be.
     pub fn fetch(&self, dir: &Path) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-        for f in self.native() {
+        for f in self.native().filter(|f| !f.trained) {
             let path = dir.join(&f.local);
             if !file_matches(&path, &f.sha256) {
                 download_url(&f.url, &path, &f.sha256, &self.name)?;
             }
         }
         Ok(())
+    }
+
+    /// Puts trained file `role` in `dir`, as `fetch` does, and gives its
+    /// path: `None` if models.json pins none for native clients.
+    pub fn fetch_trained(&self, dir: &Path, role: &str) -> Option<Result<PathBuf, String>> {
+        let f = self.native().find(|f| f.role == role && f.trained)?;
+        let path = dir.join(&f.local);
+        if file_matches(&path, &f.sha256) {
+            return Some(Ok(path));
+        }
+        Some(
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("cannot make {}: {e}", dir.display()))
+                .and_then(|()| download_url(&f.url, &path, &f.sha256, &self.name))
+                .map(|()| path),
+        )
     }
 }
 

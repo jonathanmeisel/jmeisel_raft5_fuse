@@ -52,6 +52,14 @@ for (const [key, model] of Object.entries(manifest.models)) {
     if (have && sha256(have) === f.sha256) continue;
     console.log(`fetching ${key} ${f.local} (${Math.round(f.size / 1e6)} MB)`);
     const response = await fetch(f.url);
+    // A trained file (the query labeller) is optional: the app works
+    // without it, reading queries by rules only.
+    if (!response.ok && f.trained) {
+      console.warn(`warning: ${f.url}: ${response.status}; the app is built without ${key}'s ${f.role}`);
+      wanted.delete(f.local);
+      for (const [name] of pieces(f)) wanted.delete(name);
+      continue;
+    }
     if (!response.ok) throw new Error(`${f.url}: ${response.status}`);
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.length !== f.size || sha256(bytes) !== f.sha256) {

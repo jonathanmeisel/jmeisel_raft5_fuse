@@ -32,7 +32,9 @@ const base = (name) => new URL(`${import.meta.env.BASE_URL}models/${name}/`, sel
 function webModel(key) {
   const m = manifest.models[key];
   const files = {};
-  for (const f of m.files.filter((f) => f.clients.includes("web"))) {
+  // The query labeller only when models.json switches it on.
+  const used = (f) => f.clients.includes("web") && (f.role !== "labeller" || m.labeller?.enabled);
+  for (const f of m.files.filter(used)) {
     const count = f.piece ? Math.ceil(f.size / f.piece) : 1;
     const parts = f.piece
       ? Array.from({ length: count }, (_, i) => [`${f.local}.${i}`, Math.min(f.piece, f.size - i * f.piece)])
