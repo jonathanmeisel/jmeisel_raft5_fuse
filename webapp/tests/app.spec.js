@@ -1961,8 +1961,8 @@ test("photos are found by where and when they were taken, and rides by where the
   // Plain English is read as filters, shown as chips that turn off.
   const lisbon = await search(page, "photos from lisbon");
   const chips = lisbon.getByRole("group", { name: "Filters" });
-  await expect(chips.getByRole("button", { name: "Remove filter: Photos" })).toBeVisible(SLOW);
-  await expect(chips.getByRole("button", { name: "Remove filter: Lisbon" })).toBeVisible();
+  await expect(chips.getByRole("button", { name: "Remove filter: type:photo" })).toBeVisible(SLOW);
+  await expect(chips.getByRole("button", { name: "Remove filter: place:Lisbon" })).toBeVisible();
   await expect(lisbon.getByRole("option")).toHaveCount(1);
   await expect(lisbon.getByRole("option")).toContainText("trips/IMG_0412.jpg");
   await expect(lisbon).toContainText("Every file these filters keep, newest first.");
@@ -1970,8 +1970,8 @@ test("photos are found by where and when they were taken, and rides by where the
   // With meaning, the query labeller reads what no rule covers: "shots"
   // for photos.
   const shots = await search(page, "shots from our trip to lisbon");
-  await expect(shots.getByRole("button", { name: "Remove filter: Photos" })).toBeVisible(SLOW);
-  await expect(shots.getByRole("button", { name: "Remove filter: Lisbon" })).toBeVisible();
+  await expect(shots.getByRole("button", { name: "Remove filter: type:photo" })).toBeVisible(SLOW);
+  await expect(shots.getByRole("button", { name: "Remove filter: place:Lisbon" })).toBeVisible();
   await expect(shots.getByRole("option")).toContainText("trips/IMG_0412.jpg", SLOW);
 
   // What a query asks to be without isn't searched for, and says so.
@@ -1982,22 +1982,22 @@ test("photos are found by where and when they were taken, and rides by where the
   await expect(vermont.getByRole("option")).toHaveCount(1, SLOW);
   await expect(vermont.getByRole("option")).toContainText("trips/morning.gpx");
   // Without Vermont, every ride.
-  await vermont.getByRole("button", { name: "Remove filter: Vermont" }).click();
-  await expect(vermont.getByRole("button", { name: "Add filter: Vermont" })).toHaveAttribute("aria-pressed", "false");
+  await vermont.getByRole("button", { name: "Remove filter: place:Vermont" }).click();
+  await expect(vermont.getByRole("button", { name: "Add filter: place:Vermont" })).toHaveAttribute("aria-pressed", "false");
   await expect(vermont.getByRole("option")).toHaveCount(2, SLOW);
   // And with it again.
-  await vermont.getByRole("button", { name: "Add filter: Vermont" }).click();
+  await vermont.getByRole("button", { name: "Add filter: place:Vermont" }).click();
   await expect(vermont.getByRole("option")).toHaveCount(1, SLOW);
 
   // Filters that keep nothing say so, with a way out.
   const none = await search(page, "photos from vermont");
   await expect(none).toContainText("Nothing matches these filters.", SLOW);
-  await none.getByRole("button", { name: "Without “Photos”" }).click();
+  await none.getByRole("button", { name: "Without type:photo" }).click();
   await expect(none.getByRole("option").filter({ hasText: "trips/morning.gpx" })).toBeVisible(SLOW);
 
   // Videos by their headers: where, and how long.
   const videos = await search(page, "videos from lisbon longer than 1 minute");
-  await expect(videos.getByRole("button", { name: "Remove filter: Videos" })).toBeVisible(SLOW);
+  await expect(videos.getByRole("button", { name: "Remove filter: type:video" })).toBeVisible(SLOW);
   await expect(videos.getByRole("option")).toHaveCount(1, SLOW);
   await expect(videos.getByRole("option")).toContainText("trips/IMG_0413.MOV");
   await expect(videos.getByRole("option")).toContainText("2 min");
@@ -2005,18 +2005,18 @@ test("photos are found by where and when they were taken, and rides by where the
   // Words no rule knows may suggest a type, with meaning: only applied
   // when tapped.
   const sheet = await search(page, "budget sheet");
-  const only = sheet.getByRole("button", { name: "Only spreadsheets?" });
+  const only = sheet.getByRole("button", { name: "Suggested filter: type:spreadsheet" });
   await expect(only).toBeVisible(SLOW);
   await expect(only).toHaveAttribute("aria-pressed", "false");
   await only.click();
-  await expect(sheet.getByRole("button", { name: "Remove filter: Spreadsheets" })).toBeVisible(SLOW);
+  await expect(sheet.getByRole("button", { name: "Remove filter: type:spreadsheet" })).toBeVisible(SLOW);
   await expect(sheet).toContainText("Nothing matches these filters.", SLOW);
 
   // On a phone the chips fit across the screen, and the page doesn't
   // scroll sideways.
   await page.setViewportSize({ width: 390, height: 800 });
   const phone = await search(page, "photos from lisbon");
-  await expect(phone.getByRole("button", { name: "Remove filter: Lisbon" })).toBeVisible(SLOW);
+  await expect(phone.getByRole("button", { name: "Remove filter: place:Lisbon" })).toBeVisible(SLOW);
   const wide = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(wide).toBeLessThanOrEqual(390);
   await page.screenshot({ path: new URL("../test-results/filter-chips/phone.png", import.meta.url).pathname });

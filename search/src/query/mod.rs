@@ -390,12 +390,8 @@ fn date_kind(words: &[Word], lex: &Lexicon) -> DateKind {
         .unwrap_or(DateKind::Date)
 }
 
-fn term(clause: Clause, shown: Option<String>) -> Term {
-    Term {
-        clause,
-        not: false,
-        shown,
-    }
+fn term(clause: Clause) -> Term {
+    Term { clause, not: false }
 }
 
 /// The rules, from the first of `w`: what they find, if anything.
@@ -427,13 +423,7 @@ fn rule(
         let unit_follows = w.get(n).is_some_and(|u| lex.is_unit(u));
         let year_alone = n == 1 && w0.len() == 4 && w0.chars().all(|c| c.is_ascii_digit());
         if !(unit_follows && year_alone) {
-            let said = w[..n]
-                .iter()
-                .skip_while(|x| matches!(**x, "in" | "from" | "during" | "on" | "of" | "the"))
-                .copied()
-                .collect::<Vec<_>>()
-                .join(" ");
-            return Some(Found::terms(vec![date_term(d, kind, &said)], n));
+            return Some(Found::terms(vec![date_term(d, kind)], n));
         }
     }
 
@@ -447,10 +437,10 @@ fn rule(
         for (words, what) in lex.types {
             if w.starts_with(words) {
                 let terms = match what {
-                    lexicon::TypeWord::Type(t) => vec![term(Clause::Type(*t), None)],
-                    lexicon::TypeWord::Activity(a) => vec![term(Clause::Activity(*a), None)],
-                    lexicon::TypeWord::Selfie => vec![term(Clause::Selfie, None)],
-                    lexicon::TypeWord::Shape(s) => vec![term(Clause::Shape(*s), None)],
+                    lexicon::TypeWord::Type(t) => vec![term(Clause::Type(*t))],
+                    lexicon::TypeWord::Activity(a) => vec![term(Clause::Activity(*a))],
+                    lexicon::TypeWord::Selfie => vec![term(Clause::Selfie)],
+                    lexicon::TypeWord::Shape(s) => vec![term(Clause::Shape(*s))],
                 };
                 return Some(Found::terms(terms, words.len()));
             }
@@ -484,13 +474,13 @@ fn rule(
             && end > 0
         {
             return Some(Found::terms(
-                vec![term(Clause::In(rest[..end].join(" ")), None)],
+                vec![term(Clause::In(rest[..end].join(" ")))],
                 took(end + 1),
             ));
         }
         if rest.first().is_some_and(|x| *x == "folder") && rest.len() > 1 {
             return Some(Found::terms(
-                vec![term(Clause::In(rest[1].to_string()), None)],
+                vec![term(Clause::In(rest[1].to_string()))],
                 took(2),
             ));
         }
@@ -499,7 +489,7 @@ fn rule(
             let name = rest[..n].join(" ");
             if let Some(label) = vocab.volumes.get(&name) {
                 return Some(Found::terms(
-                    vec![term(Clause::Volume(label.clone()), None)],
+                    vec![term(Clause::Volume(label.clone()))],
                     took(n),
                 ));
             }
@@ -512,21 +502,18 @@ fn rule(
         && let Some(who) = vocab.people.get(*name)
         && !(matches!(cue_kind, Some(lexicon::Cue::From)) && vocab.places.contains_key(*name))
     {
-        return Some(Found::terms(
-            vec![term(Clause::By(who.clone()), None)],
-            took(1),
-        ));
+        return Some(Found::terms(vec![term(Clause::By(who.clone()))], took(1)));
     }
     if let Some(name) = w0.strip_suffix("'s")
         && let Some(who) = vocab.people.get(name)
     {
-        return Some(Found::terms(vec![term(Clause::By(who.clone()), None)], 1));
+        return Some(Found::terms(vec![term(Clause::By(who.clone()))], 1));
     }
     if cue.is_none()
         && let Some(who) = vocab.people.get(w0)
         && w1.is_some_and(|v| lex.added_verbs.contains(&v))
     {
-        return Some(Found::terms(vec![term(Clause::By(who.clone()), None)], 2));
+        return Some(Found::terms(vec![term(Clause::By(who.clone()))], 2));
     }
 
     // Cameras: "taken with an iphone", "shot on my pixel 7".
@@ -545,7 +532,7 @@ fn rule(
         let known_brand = rest.first().is_some_and(|x| lex.camera_brands.contains(x));
         if n > 0 && (cue.is_some() || known_brand) {
             return Some(Found::terms(
-                vec![term(Clause::Camera(rest[..n].join(" ")), None)],
+                vec![term(Clause::Camera(rest[..n].join(" ")))],
                 cue_len + skipped + n,
             ));
         }
@@ -568,18 +555,12 @@ fn rule(
             }
             let near = matches!(cue_kind, Some(lexicon::Cue::Near));
             let t = match (near, vocab.centre(&place.shown)) {
-                (true, Some((lat, lon))) => term(
-                    Clause::Near {
-                        lat,
-                        lon,
-                        km: labels::NEAR_KM,
-                    },
-                    Some(format!("Near {}", place.shown)),
-                ),
-                _ => term(
-                    Clause::Place(place.value.clone()),
-                    Some(place.shown.clone()),
-                ),
+                (true, Some((lat, lon))) => term(Clause::Near {
+                    lat,
+                    lon,
+                    km: labels::NEAR_KM,
+                }),
+                _ => term(Clause::Place(place.value.clone())),
             };
             return Some(Found::terms(vec![t], took(n)));
         }
@@ -601,23 +582,12 @@ fn plain_word(w: &str, rest: &[&str], lex: &Lexicon, today: Today) -> bool {
     !connector && !typed && dates::read(rest, today).is_none()
 }
 
-fn date_term(d: Dates, kind: DateKind, said: &str) -> Term {
-    let (clause, verb) = match kind {
-        DateKind::Date => (Clause::Date(d), None),
-        DateKind::Uploaded => (Clause::Uploaded(d), Some("Uploaded")),
-        DateKind::Modified => (Clause::Modified(d), Some("Changed")),
-    };
-    // As typed, after the verb if any: "Last summer", "Uploaded last week".
-    let shown = (!said.is_empty()).then(|| match verb {
-        Some(verb) => format!("{verb} {said}"),
-        None => {
-            let mut c = said.chars();
-            c.next()
-                .map(|f| f.to_uppercase().chain(c).collect())
-                .unwrap_or_default()
-        }
-    });
-    term(clause, shown)
+fn date_term(d: Dates, kind: DateKind) -> Term {
+    term(match kind {
+        DateKind::Date => Clause::Date(d),
+        DateKind::Uploaded => Clause::Uploaded(d),
+        DateKind::Modified => Clause::Modified(d),
+    })
 }
 
 /// "over 50 km", "under 10 mb", "between 1 and 2 hours", "100 pages",
@@ -650,16 +620,13 @@ fn measure_after_with(w: &[&str], lex: &Lexicon) -> Option<Found> {
             n += c;
         }
         return Some(Found::terms(
-            vec![term(
-                Clause::Measure(
-                    m,
-                    Range {
-                        from: Some(a),
-                        to: Some(b),
-                    },
-                ),
-                None,
-            )],
+            vec![term(Clause::Measure(
+                m,
+                Range {
+                    from: Some(a),
+                    to: Some(b),
+                },
+            ))],
             cmp_len + n,
         ));
     }
@@ -696,7 +663,7 @@ fn measure_after_with(w: &[&str], lex: &Lexicon) -> Option<Found> {
         None => return None,
     };
     Some(Found::terms(
-        vec![term(Clause::Measure(m, range), None)],
+        vec![term(Clause::Measure(m, range))],
         cmp_len + used,
     ))
 }
@@ -960,9 +927,9 @@ mod tests {
     }
 
     #[test]
-    fn chips_say_what_was_typed() {
+    fn chips_show_the_syntax() {
         let p = parse("photos from guatemala last summer", &vocab(), NOW, 0);
-        let labels: Vec<String> = p.filter.terms.iter().map(Term::label).collect();
-        assert_eq!(labels, ["Photos", "Guatemala", "Last summer"]);
+        let ids: Vec<String> = p.filter.terms.iter().map(Term::id).collect();
+        assert_eq!(ids, ["type:photo", "place:GT", "date:2026-06..2026-08"]);
     }
 }

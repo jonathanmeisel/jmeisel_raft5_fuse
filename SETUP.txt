@@ -1249,13 +1249,14 @@ since search can't yet leave things out by meaning; it says so.
 A word the rules aren't sure of stays a search word: "nice sunset" looks
 for a nice sunset, "sunset in nice" for a sunset in Nice (if the volume
 has photos from there). The web app shows each filter as a chip above
-the results; tapping one turns it off, or on again. Where a query names
-no type, the language model may suggest one ("excel": Only
-spreadsheets?), which applies only when tapped. Filters can also be
-typed as they are written for the CLI:
+the results, in the filter syntax below, so it shows exactly what is
+applied; tapping one turns it off, or on again. Where a query names no
+type, the language model may suggest one ("excel": type:spreadsheet?),
+which applies only when tapped. Filters can also be typed as they are
+written for the CLI:
 
   raft5fs search "photos from lisbon"
-  Filters: Photos (type:photo), Lisbon (place:Lisbon)
+  Filters: type:photo, place:Lisbon
   raft5fs search "photos from lisbon" --without place:Lisbon
   raft5fs search "type:pdf uploaded:2026-03.. -in:old receipts"
   raft5fs search "receipts" --in taxes/2025

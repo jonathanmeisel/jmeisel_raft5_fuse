@@ -259,9 +259,9 @@ struct LoadedJs {
 /// A filter a search read in its query, as the app shows it.
 #[derive(Serialize)]
 struct ChipJs {
-    /// The filter in the syntax: what `search` takes in `off` and `on`.
+    /// The filter in the syntax: what the chip shows, and what `search`
+    /// takes in `off` and `on`.
     id: String,
-    label: String,
     applied: bool,
 }
 
@@ -690,7 +690,6 @@ impl Fs {
                 .iter()
                 .map(|t| ChipJs {
                     id: t.id(),
-                    label: t.label(),
                     applied: !off.contains(&t.id()),
                 })
                 .collect();
@@ -760,7 +759,6 @@ impl Fs {
                     suggested.push(ChipJs {
                         applied: on.contains(&id),
                         id,
-                        label: t.label().to_string(),
                     });
                 }
             }

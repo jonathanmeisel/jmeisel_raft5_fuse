@@ -99,24 +99,6 @@ impl FileType {
         }
     }
 
-    /// What a chip calls it.
-    pub fn label(self) -> &'static str {
-        match self {
-            FileType::Photo => "Photos",
-            FileType::Screenshot => "Screenshots",
-            FileType::Video => "Videos",
-            FileType::Audio => "Audio",
-            FileType::Pdf => "PDFs",
-            FileType::Document => "Documents",
-            FileType::Spreadsheet => "Spreadsheets",
-            FileType::Presentation => "Presentations",
-            FileType::Track => "GPS tracks",
-            FileType::Archive => "Archives",
-            FileType::Code => "Code",
-            FileType::Other => "Other files",
-        }
-    }
-
     pub fn of_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|t| t.name() == name)
     }
@@ -681,82 +663,6 @@ impl Clause {
             Clause::Volume(_) => true,
         }
     }
-
-    /// What a chip says.
-    pub fn label(&self) -> String {
-        match self {
-            Clause::Type(t) => t.label().to_string(),
-            Clause::Activity(a) => match a {
-                Activity::Ride => "Rides".to_string(),
-                Activity::Run => "Runs".to_string(),
-                Activity::Hike => "Hikes".to_string(),
-                Activity::Walk => "Walks".to_string(),
-                _ => "Other activities".to_string(),
-            },
-            Clause::Date(d) => capitalised(&dates_label(d)),
-            Clause::Uploaded(d) => format!("Uploaded {}", dates_label(d)),
-            Clause::Modified(d) => format!("Changed {}", dates_label(d)),
-            Clause::Place(p) => p.clone(),
-            Clause::Near { km, .. } => format!("Within {km:.0} km"),
-            Clause::By(who) => format!("By {who}"),
-            Clause::Measure(m, r) => {
-                let name = match m {
-                    Measure::Size => "Size",
-                    Measure::Length => "Length",
-                    Measure::Pages => "Pages",
-                    Measure::Distance => "Distance",
-                    Measure::Climb => "Climb",
-                };
-                let show = |n: u64| m.show(n);
-                let what = match (r.from, r.to) {
-                    (Some(a), Some(b)) if a == b => show(a),
-                    (Some(a), None) => format!("over {}", show(a)),
-                    (None, Some(b)) => format!("under {}", show(b)),
-                    (Some(a), Some(b)) => format!("{}–{}", show(a), show(b)),
-                    (None, None) => "any".to_string(),
-                };
-                format!("{name} {what}")
-            }
-            Clause::Camera(c) => format!("Camera: {c}"),
-            Clause::Shape(s) => {
-                let n = s.name();
-                n[..1].to_uppercase() + &n[1..]
-            }
-            Clause::Selfie => "Selfies".to_string(),
-            Clause::In(f) => format!("In {f}"),
-            Clause::Volume(v) => format!("In {v}"),
-        }
-    }
-}
-
-const MONTH_ABBR: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-fn day_label(d: &Day) -> String {
-    match (d.month, d.day) {
-        (Some(m), Some(day)) => format!("{} {day}, {}", MONTH_ABBR[m as usize - 1], d.year),
-        (Some(m), None) => format!("{} {}", MONTH_ABBR[m as usize - 1], d.year),
-        _ => d.year.to_string(),
-    }
-}
-
-/// `s` with its first letter in capitals.
-fn capitalised(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_uppercase().chain(c).collect())
-        .unwrap_or_default()
-}
-
-fn dates_label(d: &Dates) -> String {
-    match (d.from, d.to) {
-        (Some(a), Some(b)) if a == b => format!("in {}", day_label(&a)),
-        (Some(a), Some(b)) => format!("{} – {}", day_label(&a), day_label(&b)),
-        (Some(a), None) => format!("since {}", day_label(&a)),
-        (None, Some(b)) => format!("until {}", day_label(&b)),
-        (None, None) => "any time".to_string(),
-    }
 }
 
 /// `s` in lower case without accents, to compare names.
@@ -799,24 +705,12 @@ fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
 pub struct Term {
     pub clause: Clause,
     pub not: bool,
-    /// What its chip says, if not what `Clause::label` gives: the words
-    /// the query used ("Last summer"), or a country's name.
-    pub shown: Option<String>,
 }
 
 impl Term {
     /// Its id: how the syntax writes it.
     pub fn id(&self) -> String {
         self.to_string()
-    }
-
-    pub fn label(&self) -> String {
-        let label = self.shown.clone().unwrap_or_else(|| self.clause.label());
-        if self.not {
-            format!("Not {label}")
-        } else {
-            label
-        }
     }
 }
 
@@ -1034,11 +928,7 @@ fn parse_term(word: &str) -> Option<Parsed> {
         "volume" => Clause::Volume(value.to_string()),
         _ => return None,
     };
-    Some(Parsed::Term(Term {
-        clause,
-        not,
-        shown: None,
-    }))
+    Some(Parsed::Term(Term { clause, not }))
 }
 
 /// A value as the syntax writes it: quoted if it has spaces.
@@ -1460,15 +1350,6 @@ mod tests {
         );
         assert_eq!(r(Measure::Distance, ">10mi").from, Some(16_090));
         assert_eq!(r(Measure::Climb, ">1000ft").from, Some(305));
-        assert_eq!(
-            Term {
-                clause: Clause::Measure(Measure::Size, r(Measure::Size, ">10MB")),
-                not: false,
-                shown: None,
-            }
-            .label(),
-            "Size over 10MB"
-        );
     }
 
     #[test]
@@ -1539,17 +1420,6 @@ mod tests {
             lines["Reader"]
         );
         assert!(!lines.contains_key("Pages"), "facts it lacks are left out");
-    }
-
-    #[test]
-    fn chips_say_what_terms_do() {
-        let label = |s: &str| filter(s).terms[0].label();
-        assert_eq!(label("type:photo"), "Photos");
-        assert_eq!(label("date:2026-06..2026-09"), "Jun 2026 – Sep 2026");
-        assert_eq!(label("date:2024"), "In 2024");
-        assert_eq!(label("uploaded:2026-03.."), "Uploaded since Mar 2026");
-        assert_eq!(label("-type:pdf"), "Not PDFs");
-        assert_eq!(label("activity:ride"), "Rides");
     }
 
     #[test]

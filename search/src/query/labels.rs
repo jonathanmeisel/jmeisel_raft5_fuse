@@ -207,10 +207,10 @@ pub const NEAR_KM: f64 = 25.0;
 
 fn type_term(what: lexicon::TypeWord) -> Term {
     match what {
-        lexicon::TypeWord::Type(t) => term(Clause::Type(t), None),
-        lexicon::TypeWord::Activity(a) => term(Clause::Activity(a), None),
-        lexicon::TypeWord::Selfie => term(Clause::Selfie, None),
-        lexicon::TypeWord::Shape(s) => term(Clause::Shape(s), None),
+        lexicon::TypeWord::Type(t) => term(Clause::Type(t)),
+        lexicon::TypeWord::Activity(a) => term(Clause::Activity(a)),
+        lexicon::TypeWord::Selfie => term(Clause::Selfie),
+        lexicon::TypeWord::Shape(s) => term(Clause::Shape(s)),
     }
 }
 
@@ -234,7 +234,7 @@ fn resolve(
                 SURE_TYPES
                     .iter()
                     .find(|(t, _)| *t == refs)
-                    .map(|(_, ty)| Resolved::Term(term(Clause::Type(*ty), None)))
+                    .map(|(_, ty)| Resolved::Term(term(Clause::Type(*ty))))
             }),
         "DATE_TAKEN" | "DATE_ADDED" | "DATE_MODIFIED" => {
             let kind = match name {
@@ -251,19 +251,16 @@ fn resolve(
             with_in.extend(refs);
             whole(refs)
                 .or_else(|| whole(&with_in))
-                .map(|d| Resolved::Term(date_term(d, kind, &refs.join(" "))))
+                .map(|d| Resolved::Term(date_term(d, kind)))
         }
         "PLACE" | "NEAR" => {
             place_of(vocab, &norms).map(|p| match (name == "NEAR", vocab.centre(&p.shown)) {
-                (true, Some((lat, lon))) => Resolved::Term(term(
-                    Clause::Near {
-                        lat,
-                        lon,
-                        km: NEAR_KM,
-                    },
-                    Some(format!("Near {}", p.shown)),
-                )),
-                _ => Resolved::Term(term(Clause::Place(p.value.clone()), Some(p.shown.clone()))),
+                (true, Some((lat, lon))) => Resolved::Term(term(Clause::Near {
+                    lat,
+                    lon,
+                    km: NEAR_KM,
+                })),
+                _ => Resolved::Term(term(Clause::Place(p.value.clone()))),
             })
         }
         "PERSON" => {
@@ -272,7 +269,7 @@ fn resolve(
             vocab
                 .people
                 .get(&n)
-                .map(|who| Resolved::Term(term(Clause::By(who.clone()), None)))
+                .map(|who| Resolved::Term(term(Clause::By(who.clone()))))
         }
         "CAMERA" => {
             let kept: Vec<&str> = refs
@@ -281,13 +278,13 @@ fn resolve(
                 .filter(|w| !matches!(*w, "my" | "the" | "a" | "an" | "old"))
                 .collect();
             (!kept.is_empty() && kept.iter().all(|w| vocab.camera_word(w)))
-                .then(|| Resolved::Term(term(Clause::Camera(kept.join(" ")), None)))
+                .then(|| Resolved::Term(term(Clause::Camera(kept.join(" ")))))
         }
         "MEASURE" => measure(refs, lex)
             .filter(|f| f.len == refs.len())
             .and_then(|f| f.terms.into_iter().next())
             .map(Resolved::Term),
-        "FOLDER" => Some(Resolved::Term(term(Clause::In(norms.join(" ")), None))),
+        "FOLDER" => Some(Resolved::Term(term(Clause::In(norms.join(" "))))),
         "VOLUME" => {
             let n = norms.join(" ");
             let n = n.strip_prefix("the ").unwrap_or(&n);
@@ -295,7 +292,7 @@ fn resolve(
             vocab
                 .volumes
                 .get(n)
-                .map(|label| Resolved::Term(term(Clause::Volume(label.clone()), None)))
+                .map(|label| Resolved::Term(term(Clause::Volume(label.clone()))))
         }
         "SORT" => {
             let r: Vec<&str> = refs

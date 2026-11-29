@@ -645,8 +645,8 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
     }
     // The order a query asked for ("newest pdfs"), shown with the terms.
     let order = read.sort.map(|s| match s {
-        Sort::Newest => "Newest first (sort:newest)",
-        Sort::Oldest => "Oldest first (sort:oldest)",
+        Sort::Newest => "sort:newest",
+        Sort::Oldest => "sort:oldest",
     });
     if !read.terms.is_empty() || order.is_some() {
         let mut shown: Vec<String> = read
@@ -654,11 +654,11 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
             .iter()
             .map(|t| {
                 let off = if args.without.contains(&t.id()) {
-                    ", left out"
+                    " (left out)"
                 } else {
                     ""
                 };
-                format!("{} ({}{off})", t.label(), t.id())
+                format!("{}{off}", t.id())
             })
             .collect();
         shown.extend(order.map(str::to_string));
@@ -689,11 +689,7 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
         Some(&filter),
     ));
     if !has_type && let Some(t) = suggested_type(&runtime, &unknown) {
-        println!(
-            "Only {}? Add type:{} to the query.",
-            t.label().to_lowercase(),
-            t.name()
-        );
+        println!("Suggested: type:{} (add it to the query)", t.name());
     }
     if merged.is_empty() {
         println!("nothing found");

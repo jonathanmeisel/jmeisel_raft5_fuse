@@ -160,7 +160,8 @@ client. The UI is [SVAR File Manager](https://svar.dev/svelte/filemanager/)
   - Filters: the wasm `search` reads the query as filters and words
     (raft5fs-search's `query`), against the places, cameras, people and
     folders the searched indexes hold, and returns them as chips, which
-    `Search.svelte` shows above the results. Tapping a chip passes its id
+    `Search.svelte` shows above the results, each as its syntax (its id:
+    `type:photo`, `date:2026-08`). Tapping a chip passes its id
     in `off`; the query stays as typed. With meaning, a query that names
     no type may get a suggested one (`query::suggest`), passed in `on`
     once tapped.

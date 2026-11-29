@@ -363,11 +363,10 @@
               class="chip"
               class:on={chip.applied}
               aria-pressed={chip.applied}
-              aria-label={chip.applied ? `Remove filter: ${chip.label}` : `Add filter: ${chip.label}`}
-              title={chip.id}
+              aria-label={chip.applied ? `Remove filter: ${chip.id}` : `Add filter: ${chip.id}`}
               onclick={() => toggle(chip.id)}
             >
-              <span class="label">{chip.label}</span>
+              <span class="label">{chip.id}</span>
               <i class={chip.applied ? "wxi-close" : "wxi-plus"} aria-hidden="true"></i>
             </button>
           {/each}
@@ -376,11 +375,10 @@
               class="chip suggested"
               class:on={chip.applied}
               aria-pressed={chip.applied}
-              aria-label={chip.applied ? `Remove filter: ${chip.label}` : `Only ${chip.label.toLowerCase()}?`}
-              title={chip.id}
+              aria-label={chip.applied ? `Remove filter: ${chip.id}` : `Suggested filter: ${chip.id}`}
               onclick={() => toggleSuggested(chip.id)}
             >
-              <span class="label">{chip.applied ? chip.label : `Only ${chip.label.toLowerCase()}?`}</span>
+              <span class="label">{chip.applied ? chip.id : `${chip.id}?`}</span>
               <i class={chip.applied ? "wxi-close" : "wxi-plus"} aria-hidden="true"></i>
             </button>
           {/each}
@@ -395,7 +393,7 @@
           <span>Nothing matches these filters.</span>
           <span class="undo">
             {#each applied as chip (chip.id)}
-              <button onclick={chip.undo}>Without “{chip.label}”</button>
+              <button onclick={chip.undo}>Without {chip.id}</button>
             {/each}
           </span>
         </div>
