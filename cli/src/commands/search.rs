@@ -19,7 +19,7 @@ use raft5fs_indexer::{Native, native_tools};
 use raft5fs_proto::errno;
 #[cfg(feature = "index")]
 use raft5fs_proto::types::size_text;
-use raft5fs_search::filter::FileType;
+use raft5fs_search::filter::{FileType, Sort};
 use raft5fs_search::index::Index;
 #[cfg(feature = "index")]
 use raft5fs_search::query::suggest;
@@ -643,8 +643,13 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
     if !named.is_empty() {
         views.retain(|(label, _)| named.iter().any(|n| in_volume(label, n)));
     }
-    if !read.terms.is_empty() {
-        let shown: Vec<String> = read
+    // The order a query asked for ("newest pdfs"), shown with the terms.
+    let order = read.sort.map(|s| match s {
+        Sort::Newest => "Newest first (sort:newest)",
+        Sort::Oldest => "Oldest first (sort:oldest)",
+    });
+    if !read.terms.is_empty() || order.is_some() {
+        let mut shown: Vec<String> = read
             .terms
             .iter()
             .map(|t| {
@@ -656,6 +661,7 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
                 format!("{} ({}{off})", t.label(), t.id())
             })
             .collect();
+        shown.extend(order.map(str::to_string));
         println!("Filters: {}", shown.join(", "));
     }
     let indexes: Vec<&Index> = views.iter().map(|(_, o)| &o.index).collect();
