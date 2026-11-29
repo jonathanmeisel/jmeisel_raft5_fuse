@@ -19,8 +19,13 @@ use raft5fs_search::index::{self, Generation, Index, Pieces};
 use raft5fs_search::rank::Ranking;
 use raft5fs_search::view::{self, Hit, Progress, QueryVector, View};
 
+use futures_util::stream::{self, StreamExt};
+
 use super::{SegmentCache, load_with, read_all};
 use crate::vault::Vault;
+
+/// How many of a generation's files are downloaded at once.
+const GENERATION_AT_ONCE: usize = 3;
 
 /// What names a piece of a generation in a cache.
 pub fn piece_key(volume: u64, id: &GenId, piece: PieceId) -> String {
@@ -88,32 +93,40 @@ pub async fn fetch_generation(
     cache: &dyn SegmentCache,
     progress: Downloaded<'_>,
 ) -> Result<(), FsError> {
-    let mut done = 0u64;
-    for n in 0..header.server_files {
-        let pieces: Vec<_> = header.in_file(n).collect();
-        let size: u64 = pieces.iter().map(|p| u64::from(p.len)).sum();
-        // Pieces go in in order, so the last one says the file is in.
-        let have = match pieces.last() {
-            Some(p) => cache
-                .get(&piece_key(volume, &header.id, p.id))
-                .await
-                .is_some(),
-            None => true,
-        };
-        if !have {
-            let name = generation::file_name(&header.id, n);
-            let &ino = files.get(&name).ok_or_else(|| {
-                FsError::new(errno::ENOENT, "a file of the index's generation is gone")
-            })?;
-            let bytes = read_all(vault, ino).await?;
-            let split = generation::split(header, n, &bytes).ok_or_else(|| {
-                FsError::new(errno::EIO, "a file of the index's generation is short")
-            })?;
-            for (id, piece) in split {
-                cache.put(&piece_key(volume, &header.id, id), piece).await;
+    // A few files at once: each is held whole while it is split, so not
+    // too many, for a browser's memory.
+    let fetched = stream::iter(0..header.server_files)
+        .map(|n| async move {
+            let pieces: Vec<_> = header.in_file(n).collect();
+            let size: u64 = pieces.iter().map(|p| u64::from(p.len)).sum();
+            // Pieces go in in order, so the last one says the file is in.
+            let have = match pieces.last() {
+                Some(p) => cache
+                    .get(&piece_key(volume, &header.id, p.id))
+                    .await
+                    .is_some(),
+                None => true,
+            };
+            if !have {
+                let name = generation::file_name(&header.id, n);
+                let &ino = files.get(&name).ok_or_else(|| {
+                    FsError::new(errno::ENOENT, "a file of the index's generation is gone")
+                })?;
+                let bytes = read_all(vault, ino).await?;
+                let split = generation::split(header, n, &bytes).ok_or_else(|| {
+                    FsError::new(errno::EIO, "a file of the index's generation is short")
+                })?;
+                for (id, piece) in split {
+                    cache.put(&piece_key(volume, &header.id, id), piece).await;
+                }
             }
-        }
-        done += size;
+            Ok::<_, FsError>(size)
+        })
+        .buffer_unordered(GENERATION_AT_ONCE);
+    let mut fetched = std::pin::pin!(fetched);
+    let mut done = 0u64;
+    while let Some(size) = fetched.next().await {
+        done += size?;
         progress(done, header.bytes);
     }
     Ok(())

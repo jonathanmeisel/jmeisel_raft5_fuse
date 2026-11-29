@@ -591,9 +591,13 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
             .map_err(|e| format!("cannot list what is shared with this account: {e}"))?;
         Ok(grants.into_iter().map(|g| g.ino).collect())
     })?;
+    // Every volume's index at once: a load mostly waits on the servers.
+    let opened = runtime.block_on(futures_util::future::join_all(
+        volumes.iter().map(|(_, ino)| open_volume(&vault, *ino)),
+    ));
     let mut views = Vec::new();
-    for (label, ino) in &volumes {
-        let opened = match runtime.block_on(open_volume(&vault, *ino)) {
+    for ((label, _), opened) in volumes.iter().zip(opened) {
+        let opened = match opened {
             Ok(Some(o)) => o,
             Ok(None) => continue,
             // A folder inside a volume, or one this account can't read.

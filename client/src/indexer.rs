@@ -40,6 +40,7 @@ use std::time::{Duration, UNIX_EPOCH};
 // `std::time::Instant` panics in a browser; this is the same type natively.
 use web_time::Instant;
 
+use futures_util::stream::{self, StreamExt};
 use raft5fs_proto::os_bytes;
 use raft5fs_proto::types::{Activity, ActivityOp, Attr, FsError, Kind};
 use raft5fs_proto::{clock, errno};
@@ -354,6 +355,10 @@ fn segment_key(volume: u64, ino: u64, name: &str) -> String {
 /// while it reads: an indexer replaces its manifest by a rename.
 const LOAD_TRIES: usize = 5;
 
+/// How many of an index's files are read at once: a load is mostly
+/// waiting on the servers, file after file.
+const LOAD_AT_ONCE: usize = 8;
+
 /// Where `load_with` puts each segment's entries as it reads them.
 #[cfg(not(target_arch = "wasm32"))]
 pub type EntrySink<'a> = &'a mut (dyn FnMut(Vec<Entry>) + Send);
@@ -421,11 +426,18 @@ async fn load_once(
         .collect();
     let mut manifests = Vec::new();
     let mut unread = false;
-    for (name, &ino) in &files {
-        if !Manifest::is_manifest(name) {
-            continue;
-        }
-        match decode_manifest(&read_all(vault, ino).await?) {
+    let names: Vec<(String, u64)> = files
+        .iter()
+        .filter(|(name, _)| Manifest::is_manifest(name))
+        .map(|(name, &ino)| (name.clone(), ino))
+        .collect();
+    let read: Vec<(String, Result<Vec<u8>, FsError>)> = stream::iter(names)
+        .map(|(name, ino)| async move { (name, read_all(vault, ino).await) })
+        .buffered(LOAD_AT_ONCE)
+        .collect()
+        .await;
+    for (name, bytes) in read {
+        match decode_manifest(&bytes?) {
             Ok(m) => manifests.push(m),
             Err(e) => {
                 eprintln!("search index: skipped {name}: {e}");
@@ -473,24 +485,35 @@ async fn load_once(
     if reset && sink.is_some() {
         listed.clear();
     }
-    for (key, ino, seg) in listed {
-        if !reset && known.contains(&key) {
-            continue;
-        }
-        let kept = match cache {
-            Some(c) => c.get(&key).await,
-            None => None,
-        };
-        let bytes = match kept {
-            Some(bytes) => bytes,
-            None => {
-                let bytes = read_all(vault, ino).await?;
-                if let Some(c) = cache {
-                    c.put(&key, &bytes).await;
+    // The segments, several at once, but taken in their order: a later
+    // entry for a file replaces an earlier one.
+    let wanted: Vec<(String, u64, String)> = listed
+        .into_iter()
+        .filter(|(key, ..)| reset || !known.contains(key))
+        .map(|(key, ino, seg)| (key, ino, seg.clone()))
+        .collect();
+    let fetched = stream::iter(wanted)
+        .map(|(key, ino, seg)| async move {
+            let kept = match cache {
+                Some(c) => c.get(&key).await,
+                None => None,
+            };
+            let bytes = match kept {
+                Some(bytes) => bytes,
+                None => {
+                    let bytes = read_all(vault, ino).await?;
+                    if let Some(c) = cache {
+                        c.put(&key, &bytes).await;
+                    }
+                    bytes
                 }
-                bytes
-            }
-        };
+            };
+            Ok::<_, FsError>((seg, bytes))
+        })
+        .buffered(LOAD_AT_ONCE);
+    let mut fetched = std::pin::pin!(fetched);
+    while let Some(got) = fetched.next().await {
+        let (seg, bytes) = got?;
         match decode_segment(&bytes) {
             Ok(entries) => match sink.as_mut() {
                 Some(sink) => sink(entries),

@@ -3387,6 +3387,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "fuser",
+ "futures-util",
  "libc",
  "raft5fs-client",
  "raft5fs-crypto",

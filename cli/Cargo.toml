@@ -24,6 +24,7 @@ index = ["dep:raft5fs-indexer", "tokio/signal"]
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 fuser = { workspace = true, optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 libc = { workspace = true }
 raft5fs-client = { workspace = true }
 raft5fs-crypto = { workspace = true }

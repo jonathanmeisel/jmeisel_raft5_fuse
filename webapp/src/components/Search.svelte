@@ -152,14 +152,13 @@
   }
 
   async function ensureRead(volumes) {
+    // All at once: a load mostly waits on the servers.
+    const results = await Promise.allSettled(volumes.map((v) => fs.searchLoad(v, searchSetting.download(v))));
     const loaded = [];
-    for (const v of volumes) {
-      try {
-        loaded.push(await fs.searchLoad(v, searchSetting.download(v)));
-      } catch (e) {
-        // A share of a folder inside a volume, or a group: not searched.
-        if (e.code !== "EINVAL") throw e;
-      }
+    for (const r of results) {
+      if (r.status === "fulfilled") loaded.push(r.value);
+      // A share of a folder inside a volume, or a group: not searched.
+      else if (r.reason?.code !== "EINVAL") throw r.reason;
     }
     if (loaded.some((l) => l.downloaded && l.bytes > PERSIST_BYTES)) keepStorage();
     return loaded;
