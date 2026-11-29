@@ -302,6 +302,24 @@ mod tests {
             .unwrap_or_else(cache_dir)
     }
 
+    /// The pinned labeller reads a query the rules can't, as native
+    /// clients run it.
+    #[test]
+    #[ignore = "needs the model (about 130 MB) and its labeller"]
+    fn the_labeller_reads_a_query() {
+        use raft5fs_search::query::labels::LABELS;
+        let words = TextModel::new(model_dir())
+            .label_query("shots from our trip to lisbon")
+            .unwrap()
+            .expect("the labeller is pinned and loads");
+        let got: Vec<(&str, &str)> = words
+            .iter()
+            .map(|w| (w.word.as_str(), LABELS[w.label]))
+            .collect();
+        assert_eq!(got[0], ("shots", "B-TYPE"));
+        assert_eq!(got[5], ("lisbon", "B-PLACE"));
+    }
+
     /// Writes what the model gives for a few texts, with the browser's
     /// Q8_0 weights, for the web app's parity test
     /// (webapp/tests/parity.test.js) to check its own against. Run again

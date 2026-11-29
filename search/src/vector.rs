@@ -31,6 +31,12 @@
 //!   and run raft5fs-eval (and `raft5fs-eval recall`): the ranking's
 //!   numbers in models.json (`ranking`) and the probing in `index` were
 //!   set by measuring with the old one.
+//! - For a text model: train the query labeller again (raft5fs-eval's
+//!   `build_query_data` and `train_labeller` examples: it shares the
+//!   model's lower layers, so it only works with the model it was trained
+//!   on), choose its `minConfidence` with `compare_labeller`, upload its
+//!   file by hand and pin it in models.json. Until then, set its
+//!   `enabled` to false: queries are read by the rules.
 //! - For a text model: write data/type_vectors.bin again (raft5fs-eval's
 //!   `build_type_vectors` example), and set `suggestMin` and `suggestGap`
 //!   in models.json from raft5fs-eval's `suggest` example. Until then,

@@ -122,7 +122,9 @@ client. The UI is [SVAR File Manager](https://svar.dev/svelte/filemanager/)
   - `src/lib/embedWorker.js` is a Worker of its own, so loading the models
     never holds up the session's calls. It embeds queries with the search
     models (the `raft5fs-embed-web` crate: raft5fs-embed, the code native
-    clients run, built with WebAssembly SIMD). It holds no keys, and ends after a minute without work, giving back the
+    clients run, built with WebAssembly SIMD), and with the text model's
+    query labeller (`label`) reads a query's words as filters for the
+    meaning pass; without it, the rules' reading stands. It holds no keys, and ends after a minute without work, giving back the
     models' memory; the next search loads them again from the browser.
   - The models are served by the app from `public/models/`, which
     `npm run model` (`scripts/fetch-models.mjs`) fetches as
