@@ -113,8 +113,9 @@ impl Report {
     }
 }
 
-/// A filter's terms and order, as a set of their syntax.
-fn terms_of(f: &Filter) -> BTreeSet<String> {
+/// A filter's terms and order, as a set of their syntax (also for
+/// compare_labeller).
+pub fn terms_of(f: &Filter) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = f.terms.iter().map(|t| t.id()).collect();
     if f.sort.is_some() {
         let sort_only = Filter {

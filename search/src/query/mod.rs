@@ -58,9 +58,45 @@ pub struct Vocabulary {
     /// Volume labels, folded (the whole label and its last part), with the
     /// label as written.
     volumes: HashMap<String, String>,
+    /// Where the files at each place name (folded) are: the sums of their
+    /// latitudes and longitudes, and how many, for "near".
+    centres: HashMap<String, (f64, f64, u32)>,
 }
 
 impl Vocabulary {
+    /// Adds the names in a file's facts, and where the file is (`at`, in
+    /// 1e-4 degrees) to the centre of each of its places.
+    pub fn add_located(&mut self, meta: &Meta, at: Option<(i32, i32)>) {
+        self.add_meta(meta);
+        let Some((lat, lon)) = at else { return };
+        let (lat, lon) = (f64::from(lat) / 1e4, f64::from(lon) / 1e4);
+        for p in &meta.places {
+            for name in [&p.town, &p.region, &p.region_local, &p.country]
+                .into_iter()
+                .flatten()
+            {
+                let c = self.centres.entry(fold(name)).or_default();
+                c.0 += lat;
+                c.1 += lon;
+                c.2 += 1;
+            }
+        }
+    }
+
+    /// The centre of the files at place `shown` (a name as shown), for
+    /// "near".
+    pub fn centre(&self, shown: &str) -> Option<(f64, f64)> {
+        let c = self.centres.get(&fold(shown))?;
+        (c.2 > 0).then(|| (c.0 / f64::from(c.2), c.1 / f64::from(c.2)))
+    }
+
+    /// The place `name` (folded) names, directly or through an alias.
+    fn place(&self, name: &str) -> Option<&PlaceName> {
+        self.places
+            .get(name)
+            .or_else(|| self.places.get(lexicon::place_alias(name)?))
+    }
+
     /// Adds the names in a file's facts.
     pub fn add_meta(&mut self, meta: &Meta) {
         for p in &meta.places {
@@ -151,6 +187,12 @@ impl Vocabulary {
         self.people.extend(other.people.clone());
         self.cameras.extend(other.cameras.iter().cloned());
         self.volumes.extend(other.volumes.clone());
+        for (name, c) in &other.centres {
+            let mine = self.centres.entry(name.clone()).or_default();
+            mine.0 += c.0;
+            mine.1 += c.1;
+            mine.2 += c.2;
+        }
     }
 }
 
@@ -163,6 +205,10 @@ pub struct Parsed {
     /// Text words that no rule took and that aren't filler: what e5 may
     /// suggest a type for.
     pub unknown: Vec<String>,
+    /// Words the query asks to be without ("without cats"), which search
+    /// can't exclude by meaning yet: kept out of the text rather than
+    /// searched for.
+    pub without: Vec<String>,
 }
 
 /// One word of the query.
@@ -246,8 +292,13 @@ pub fn parse_with(
         }
         i += found.len.max(1);
     }
+    // Words after "without" (and the like) that no rule took: excluded,
+    // not searched for.
+    let excludes_text = words
+        .windows(2)
+        .any(|p| !p[0].used && TEXT_NEGATIONS.contains(&p[0].norm.as_str()) && !p[1].used);
     // No rule matched: the text is as typed.
-    if filter.terms.len() == syntax_terms && filter.sort.is_none() {
+    if filter.terms.len() == syntax_terms && filter.sort.is_none() && !excludes_text {
         let unknown = words
             .iter()
             .filter(|w| {
@@ -259,14 +310,30 @@ pub fn parse_with(
             filter,
             text: rest,
             unknown,
+            without: Vec::new(),
         };
     }
     // The verbs that chose the date kind or a person are filler once
     // they did.
     let mut text = Vec::new();
     let mut unknown = Vec::new();
+    let mut without = Vec::new();
+    let mut negating = false;
     for (n, w) in words.iter().enumerate() {
         if w.used {
+            negating = false;
+            continue;
+        }
+        if TEXT_NEGATIONS.contains(&w.norm.as_str()) && words.get(n + 1).is_some_and(|x| !x.used) {
+            negating = true;
+            continue;
+        }
+        if negating {
+            let filler = lex.filler.contains(&w.norm.as_str())
+                || matches!(w.norm.as_str(), "in" | "them" | "it");
+            if !filler {
+                without.push(w.raw.clone());
+            }
             continue;
         }
         let joins = lex.joiners.contains(&w.norm.as_str())
@@ -286,8 +353,13 @@ pub fn parse_with(
         filter,
         text: text.join(" "),
         unknown,
+        without,
     }
 }
+
+/// Words before text that ask for files without it ("without cats"):
+/// not "no", which begins many things ("no parking sign").
+const TEXT_NEGATIONS: &[&str] = &["without", "except", "excluding", "not"];
 
 /// How a word is matched: folded, with quotes, commas and full stops
 /// around it gone.
@@ -487,16 +559,27 @@ fn rule(
     if place_cue || cue.is_none() {
         for n in (1..=rest.len().min(4)).rev() {
             let name = rest[..n].join(" ");
-            let Some(place) = vocab.places.get(&name) else {
+            let Some(place) = vocab.place(&name) else {
                 continue;
             };
             if cue.is_none() && (n == 1 && lex.common.contains(&name.as_str())) {
                 continue;
             }
-            let t = term(
-                Clause::Place(place.value.clone()),
-                Some(place.shown.clone()),
-            );
+            let near = matches!(cue_kind, Some(lexicon::Cue::Near));
+            let t = match (near, vocab.centre(&place.shown)) {
+                (true, Some((lat, lon))) => term(
+                    Clause::Near {
+                        lat,
+                        lon,
+                        km: labels::NEAR_KM,
+                    },
+                    Some(format!("Near {}", place.shown)),
+                ),
+                _ => term(
+                    Clause::Place(place.value.clone()),
+                    Some(place.shown.clone()),
+                ),
+            };
             return Some(Found::terms(vec![t], took(n)));
         }
     }
