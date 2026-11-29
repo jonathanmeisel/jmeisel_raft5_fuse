@@ -1730,6 +1730,21 @@ test("files are found by their words and their meaning", async ({ browser }) => 
   await expect(page.getByText("Keep the receipts for the tax return")).toBeVisible(SLOW);
   await page.keyboard.press("Escape");
 
+  // A search in a folder covers that folder and what is under it; All
+  // covers everything.
+  await addFolder(page, "april");
+  await open(page, "april");
+  await page.locator("input[type=file]").setInputFiles([
+    { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("Sort the receipts by the end of April.") },
+  ]);
+  await expect(item(page, "plan.txt")).toBeVisible(SLOW);
+  await nativeIndex("kai", "notes");
+  const inside = await searchUntil(page, "receipts", "notes/april/plan.txt");
+  await expect(inside.getByRole("option").filter({ hasText: "notes/taxes.txt" })).toHaveCount(0);
+  await page.getByRole("checkbox", { name: "All" }).check();
+  await expect(inside.getByRole("option").filter({ hasText: "notes/taxes.txt" })).toBeVisible(SLOW);
+  await page.getByRole("checkbox", { name: "All" }).uncheck();
+
   // What this browser keeps of the index is sealed: no text in the clear.
   const kept = await page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => {

@@ -119,24 +119,36 @@
     return first ? "/" + first : null;
   };
 
-  /// The volumes to search: the open one, or every top-level one (and those
-  /// in groups).
+  /// The volumes in group `name` (a top-level folder of shares).
+  async function groupVolumes(name) {
+    const out = [];
+    for (const inner of await fs.readdir("/" + name).catch(() => [])) {
+      if (inner.kind === "folder") out.push(`/${name}/${inner.name}`);
+    }
+    return out;
+  }
+
+  /// What to search: `{volumes, within}`. In a folder, that folder and
+  /// what is under it (`within`), unless asked for everything: at the top,
+  /// or with All, every top-level folder (and those in groups). A group's
+  /// own folder covers its volumes.
   async function scope() {
-    const here = volumeOf(folder);
-    if (here && !everywhere) return [here];
     const list = await fs.readdir("/");
+    const names = folder.split("/").filter(Boolean);
+    if (names.length && !everywhere) {
+      const top = list.find((e) => e.name === names[0]);
+      if (top?.group && names.length === 1) return { volumes: await groupVolumes(top.name), within: null };
+      // The volume: the top-level folder, or a group's folder in it.
+      const volume = "/" + names.slice(0, top?.group ? 2 : 1).join("/");
+      return { volumes: [volume], within: folder };
+    }
     const out = [];
     for (const e of list) {
       if (e.kind !== "folder" || e.name === ".snapshot") continue;
-      if (!e.group) {
-        out.push("/" + e.name);
-        continue;
-      }
-      for (const inner of await fs.readdir("/" + e.name).catch(() => [])) {
-        if (inner.kind === "folder") out.push(`/${e.name}/${inner.name}`);
-      }
+      if (e.group) out.push(...(await groupVolumes(e.name)));
+      else out.push("/" + e.name);
     }
-    return out;
+    return { volumes: out, within: null };
   }
 
   async function ensureRead(volumes) {
@@ -195,12 +207,14 @@
     error = "";
     meaning = "";
     open = true;
-    let volumes;
+    let volumes, within;
     try {
-      const loaded = await ensureRead(await scope());
+      const chosen = await scope();
+      within = chosen.within;
+      const loaded = await ensureRead(chosen.volumes);
       volumes = loaded.filter((l) => l.downloaded).map((l) => l.volume);
       const found = volumes.length
-        ? await fs.search(q, volumes, 50, false, [...off], [...on])
+        ? await fs.search(q, volumes, 50, false, [...off], [...on], within)
         : { hits: [], meaning: false, chips: [], listed: false };
       if (mine !== asked) return;
       status = loaded;
@@ -217,11 +231,11 @@
     } finally {
       if (mine === asked) busy = false;
     }
-    await byMeaning(mine, q, volumes);
+    await byMeaning(mine, q, volumes, within);
   }
 
   /// Searches again by meaning too, if the model is here or may be fetched.
-  async function byMeaning(mine, q, volumes) {
+  async function byMeaning(mine, q, volumes, within) {
     const allowed = searchSetting.meaningAllowed();
     const model = await fs.modelState().catch(() => null);
     if (mine !== asked) return;
@@ -239,7 +253,7 @@
           if (s && mine === asked) download = { loaded: s.loaded, total: s.total };
         }, 500);
     try {
-      const found = await fs.search(q, volumes, 50, true, [...off], [...on]);
+      const found = await fs.search(q, volumes, 50, true, [...off], [...on], within);
       if (mine !== asked) return;
       results = found.hits;
       chips = found.chips;
@@ -314,7 +328,7 @@
     ...suggested.filter((c) => c.applied).map((c) => ({ ...c, undo: () => toggleSuggested(c.id) })),
   ]);
   const placeholder = $derived(
-    everywhere || !volumeOf(folder) ? "Search all folders" : `Search ${volumeOf(folder).slice(1)}`,
+    everywhere || !volumeOf(folder) ? "Search all folders" : `Search ${folder.split("/").filter(Boolean).at(-1)}`,
   );
 </script>
 
@@ -333,7 +347,7 @@
     onfocus={() => query && (open = true)}
   />
   {#if volumeOf(folder)}
-    <label class="scope" title="Search every top-level folder, not only this one">
+    <label class="scope" title="Search everything you can open, not only this folder">
       <input type="checkbox" bind:checked={everywhere} onchange={run} /> All
     </label>
   {/if}

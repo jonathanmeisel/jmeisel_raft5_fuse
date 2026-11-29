@@ -1258,6 +1258,11 @@ typed as they are written for the CLI:
   Filters: Photos (type:photo), Lisbon (place:Lisbon)
   raft5fs search "photos from lisbon" --without place:Lisbon
   raft5fs search "type:pdf added:2026-03.. -in:old receipts"
+  raft5fs search "receipts" --in taxes/2025
+
+A search in a folder covers that folder and what is under it: in the
+web app, the folder open (All covers everything you can open); in the
+CLI, a folder given to --in, such as taxes/2025.
 
 Each filter has such a form: type:, activity:, date: (when a photo
 or video was taken, a ride ridden, a recording made; else when it last

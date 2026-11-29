@@ -833,18 +833,32 @@ pub struct Filter {
     pub sort: Option<Sort>,
     /// The searcher's offset from UTC, for the days that date terms name.
     pub offset_ms: i64,
+    /// The folder (a path in the volume, without slashes at its ends) the
+    /// search is in: only files in it, or below it, pass. Not a term: the
+    /// app sets it from where the search is, so it is no chip.
+    pub within: Option<String>,
 }
 
 impl Filter {
     /// Whether it says anything about files.
     pub fn is_empty(&self) -> bool {
-        self.terms
-            .iter()
-            .all(|t| matches!(t.clause, Clause::Volume(_)))
+        self.within.is_none()
+            && self
+                .terms
+                .iter()
+                .all(|t| matches!(t.clause, Clause::Volume(_)))
     }
 
     /// Whether a file with facts `f` passes.
     pub fn keeps(&self, f: &Facts<'_>) -> bool {
+        if let Some(folder) = &self.within
+            && !f
+                .path
+                .strip_prefix(folder.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return false;
+        }
         let mut keys: Vec<&str> = Vec::new();
         for t in &self.terms {
             if t.not {
@@ -1535,5 +1549,21 @@ mod tests {
         assert_eq!(label("added:2026-03.."), "Added since Mar 2026");
         assert_eq!(label("-type:pdf"), "Not PDFs");
         assert_eq!(label("activity:ride"), "Rides");
+    }
+
+    #[test]
+    fn within_keeps_only_a_folder_and_what_is_under_it() {
+        let meta = Meta::default();
+        let at = |path: &'static str| facts_of(path, DocKind::Photo, &meta);
+        let f = Filter {
+            within: Some("trips/2024".into()),
+            ..Filter::default()
+        };
+        assert!(!f.is_empty());
+        assert!(f.keeps(&at("trips/2024/a.jpg")));
+        assert!(f.keeps(&at("trips/2024/lisbon/b.jpg")));
+        assert!(!f.keeps(&at("trips/2024.jpg")));
+        assert!(!f.keeps(&at("trips/2024-old/c.jpg")));
+        assert!(!f.keeps(&at("home/d.jpg")));
     }
 }

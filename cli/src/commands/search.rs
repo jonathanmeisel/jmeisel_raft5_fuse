@@ -77,8 +77,9 @@ pub struct SearchArgs {
     /// meaning and photos how far it stands above chance.
     #[arg(long)]
     pub explain: bool,
-    /// Search only these volumes, as your root shows them. By default,
-    /// every volume you can read that has an index.
+    /// Search only these volumes, as your root shows them, or one folder
+    /// in a volume (`photos/2024`): that folder and what is under it. By
+    /// default, every volume you can read that has an index.
     #[arg(long = "in", value_name = "VOLUME")]
     pub volumes: Vec<String>,
     /// How many results to show.
@@ -444,6 +445,43 @@ fn explain(score: f32, g: &raft5fs_search::rank::Grades) -> String {
     )
 }
 
+/// The volumes `--in` names, and the folder below a volume's top that it
+/// names, if any: "photos/2024" is volume photos, within 2024. A search
+/// has one such folder at most, so it must be the only `--in`.
+fn in_folders(
+    runtime: &Runtime,
+    vault: &Vault,
+    names: &[String],
+) -> Result<(Vec<String>, Option<String>), String> {
+    if names.iter().all(|n| !n.trim_matches('/').contains('/')) {
+        return Ok((names.to_vec(), None));
+    }
+    let labels = runtime
+        .block_on(vault.grant_paths())
+        .map_err(|e| format!("cannot list what is shared with this account: {e}"))?;
+    let mut volumes = Vec::new();
+    let mut within = None;
+    for name in names {
+        let name = name.trim_matches('/');
+        // The longest label it starts with: a group's volumes have a
+        // slash in theirs ("CS101/alice").
+        let label = labels
+            .values()
+            .map(|l| l.trim_matches('/'))
+            .filter(|l| name == *l || name.starts_with(&format!("{l}/")))
+            .max_by_key(|l| l.len())
+            .ok_or_else(|| format!("{name} isn't in your root"))?;
+        if let Some(rest) = name.strip_prefix(label).and_then(|r| r.strip_prefix('/')) {
+            if names.len() > 1 {
+                return Err("--in can name a folder inside a volume only alone".into());
+            }
+            within = Some(rest.to_string());
+        }
+        volumes.push(label.to_string());
+    }
+    Ok((volumes, within))
+}
+
 /// Whether the volume at `label` is volume or group `name`.
 fn in_volume(label: &str, name: &str) -> bool {
     label.eq_ignore_ascii_case(name)
@@ -546,7 +584,8 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
     let ctx = Context::resolve(&connect.overrides(), true)?;
     let runtime = runtime();
     let vault = log_in(&runtime, &ctx)?;
-    let volumes = chosen(&runtime, &vault, &args.volumes, || {
+    let (names, within) = in_folders(&runtime, &vault, &args.volumes)?;
+    let volumes = chosen(&runtime, &vault, &names, || {
         let (grants, _) = runtime
             .block_on(vault.remote().list_grants_covered())
             .map_err(|e| format!("cannot list what is shared with this account: {e}"))?;
@@ -597,7 +636,8 @@ pub fn search(connect: &ConnectArgs, args: SearchArgs) -> Outcome {
         .any(|t| matches!(t.clause.key(), "type" | "activity"));
     let unknown = parsed.unknown;
     let read = parsed.filter;
-    let filter = read.without(&args.without);
+    let mut filter = read.without(&args.without);
+    filter.within = within;
     let text = parsed.text;
     let named = filter.volumes();
     if !named.is_empty() {

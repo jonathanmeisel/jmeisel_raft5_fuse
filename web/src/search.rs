@@ -613,6 +613,9 @@ impl Fs {
     ///   their ids are in `on`.
     /// - `listed`: whether the query was only filters, so the hits are
     ///   every file they keep, newest first.
+    ///
+    /// With `within` (a folder's path, as the app shows it), only files in
+    /// that folder, or below it, are searched.
     #[allow(clippy::too_many_arguments)]
     pub fn search(
         &self,
@@ -622,6 +625,7 @@ impl Fs {
         meaning: bool,
         off: Vec<String>,
         on: Vec<String>,
+        within: Option<String>,
     ) -> Promise {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -691,6 +695,14 @@ impl Fs {
                 })
                 .collect();
             let mut filter = parsed.filter.without(&off);
+            // The folder below its volume's top, if the search is in one.
+            filter.within = within.as_deref().and_then(|w| {
+                let w = w.trim_end_matches('/');
+                chosen.iter().find_map(|(_, l)| {
+                    let rest = w.strip_prefix(l.path.as_str())?.strip_prefix('/')?;
+                    (!rest.is_empty()).then(|| rest.to_string())
+                })
+            });
             for id in &on {
                 let (more, _) = Filter::parse_syntax(id, utc_offset_ms());
                 for t in more.terms {
