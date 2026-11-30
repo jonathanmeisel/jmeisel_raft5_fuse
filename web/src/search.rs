@@ -52,15 +52,23 @@ type Local<'a, T> = futures_util::future::LocalBoxFuture<'a, T>;
 #[derive(Default)]
 pub(crate) struct State {
     tools: RefCell<Option<Rc<JsTools>>>,
-    /// Each loaded volume's view, by inode, with its path and how far
-    /// indexing got.
+    /// Each loaded index's view, by the inode of its folder (a volume's
+    /// top, or a partition's), with its top's path and how far indexing
+    /// got.
     views: RefCell<HashMap<u64, Rc<Loaded>>>,
+    /// Each top's partitions (folder, and its path below the top), by the
+    /// top's inode, and when they were listed (ms).
+    tops: RefCell<HashMap<u64, (Partitions, f64)>>,
     /// Downloads in the background, by inode: bytes done and in all, and
     /// the error that ended one.
     downloads: RefCell<HashMap<u64, Rc<RefCell<Download>>>>,
     /// The limits that tests lower (`setSearchLimits`).
     limits: RefCell<Option<(u64, u64)>>,
 }
+
+/// A top's partitions: each folder with an index, and its path below the
+/// top.
+type Partitions = Vec<(u64, String)>;
 
 /// A download in the background.
 #[derive(Default)]
@@ -77,7 +85,9 @@ pub const DOWNLOAD_LIMIT: u64 = 500 << 20;
 pub const INLINE_LIMIT: u64 = 16 << 20;
 
 struct Loaded {
+    /// Its top's path in the app, and inode.
     path: String,
+    top: u64,
     opened: Opened,
     /// Whether its owner has turned indexing off.
     off: bool,
@@ -305,22 +315,76 @@ impl Inner {
             .ok_or_else(|| FsError::new(errno::EAGAIN, "search isn't set up in this tab"))
     }
 
-    /// The volume that `path` is in: its inode and its path in the app.
-    /// `EINVAL` for the root, a group, or a share of a folder inside a
-    /// volume, which have no index of their own.
+    /// The top that `path` is in: a volume, or a folder in one shared on
+    /// its own; its inode and its path in the app. `EINVAL` for the root
+    /// or a group, which have no index of their own.
     async fn search_volume_at(&self, path: &str) -> Result<(u64, String), FsError> {
         let names: Vec<&str> = path.split('/').filter(|n| !n.is_empty()).collect();
         let Some((depth, ino)) = self.top(&names).await? else {
             return Err(FsError::new(errno::EINVAL, "choose a folder to search in"));
         };
-        match self.vault().remote().get_volume(ino).await {
-            Ok(_) => Ok((ino, format!("/{}", names[..depth].join("/")))),
-            Err(e) if e.errno == errno::EINVAL => Err(FsError::new(
-                errno::EINVAL,
-                "only a whole top-level folder can be searched, not a share of a folder in one",
-            )),
-            Err(e) => Err(e),
+        Ok((ino, format!("/{}", names[..depth].join("/"))))
+    }
+
+    /// The partitions of top `top` (each folder with an index, and its
+    /// path below the top), listed again once a minute.
+    async fn partitions(&self, top: u64) -> Result<Partitions, FsError> {
+        let now = js_sys::Date::now();
+        if let Some((parts, at)) = self.search.tops.borrow().get(&top)
+            && now - at < RELOAD_MS
+        {
+            return Ok(parts.clone());
         }
+        let parts = index_open::partitions_at(self.vault(), top).await?;
+        self.search
+            .tops
+            .borrow_mut()
+            .insert(top, (parts.clone(), now));
+        Ok(parts)
+    }
+
+    /// Reads every index of top `top` (see `load_part`), each at once.
+    /// Gives what search shows of them all.
+    async fn load_view(
+        self: &Rc<Self>,
+        top: u64,
+        path: String,
+        download: Option<bool>,
+    ) -> Result<LoadedJs, FsError> {
+        let parts = self.partitions(top).await?;
+        let now = js_sys::Date::now();
+        let stale = parts.iter().any(|(root, _)| {
+            self.search
+                .views
+                .borrow()
+                .get(root)
+                .is_none_or(|l| now - l.at >= RELOAD_MS)
+        });
+        // Whether its volume's owner turned indexing off; a folder shared
+        // on its own isn't a volume, and says nothing of it.
+        let off = if stale {
+            match self.vault().remote().get_volume(top).await {
+                Ok(v) => v.indexing_off,
+                Err(e) if e.errno == errno::EINVAL => false,
+                Err(e) => return Err(e),
+            }
+        } else {
+            false
+        };
+        let loaded = futures_util::future::join_all(parts.iter().map(|(root, base)| {
+            self.load_part(top, *root, base.clone(), path.clone(), download, off)
+        }))
+        .await;
+        let mut js = Vec::new();
+        for l in loaded {
+            match l {
+                Ok(l) => js.push(l),
+                // A partition's folder gone since its parent listed it.
+                Err(e) if e.errno == errno::ENOENT && !js.is_empty() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(merged_js(path, js))
     }
 
     /// The download limits: (ask above, background above).
@@ -331,15 +395,20 @@ impl Inner {
             .unwrap_or((DOWNLOAD_LIMIT, INLINE_LIMIT))
     }
 
-    /// Reads volume `ino`'s index if it wasn't read in the last minute,
-    /// fetching only what this browser hasn't kept. `download` is the
-    /// app's setting for it: `None` downloads it unless it is bigger than
-    /// `DOWNLOAD_LIMIT`. Gives what search shows of it.
-    async fn load_view(
+    /// Reads the index at folder `ino` (one partition of top `top`, with
+    /// `base` its folder's path below the top) if it wasn't read in the
+    /// last minute, fetching only what this browser hasn't kept.
+    /// `download` is the app's setting for the top: `None` downloads it
+    /// unless it is bigger than `DOWNLOAD_LIMIT`. Gives what search shows
+    /// of it.
+    async fn load_part(
         self: &Rc<Self>,
+        top: u64,
         ino: u64,
+        base: String,
         path: String,
         download: Option<bool>,
+        off: bool,
     ) -> Result<LoadedJs, FsError> {
         let now = js_sys::Date::now();
         let fresh = self
@@ -352,7 +421,6 @@ impl Inner {
         if let Some(l) = fresh {
             return Ok(self.with_download(ino, loaded_js(&l)));
         }
-        let off = self.vault().remote().get_volume(ino).await?.indexing_off;
         let head = index_open::head(self.vault(), ino)
             .await?
             .unwrap_or_default();
@@ -370,7 +438,7 @@ impl Inner {
         // A new generation (or a first download) that is big: in the
         // background, while the old one, if any, is still searched.
         if !same && bytes >= inline_below {
-            self.download_later(ino, path.clone(), off);
+            self.download_later(top, ino, base, path.clone(), off);
             return match old {
                 Some(l) => {
                     let js = loaded_js(&l);
@@ -384,11 +452,14 @@ impl Inner {
         let old = old.and_then(|l| Rc::try_unwrap(l).ok());
         let opened = match old {
             Some(l) => index_open::refresh(self.vault(), l.opened, &mut |_, _| {}).await?,
-            None => index_open::open(self.vault(), ino, self.cache(), &mut |_, _| {}).await?,
+            None => {
+                index_open::open_at(self.vault(), ino, &base, self.cache(), &mut |_, _| {}).await?
+            }
         };
-        let opened = opened.unwrap_or_else(|| Opened::empty(ino, self.cache()));
+        let opened = opened.unwrap_or_else(|| empty_at(ino, &base, self.cache()));
         let loaded = Rc::new(Loaded {
             path,
+            top,
             opened,
             off,
             at: now,
@@ -415,7 +486,7 @@ impl Inner {
     /// Downloads volume `ino`'s index in the background, unless that is
     /// running already; the volume is searched once it is in. Pieces are
     /// kept as they come, so a download cut short goes on from there.
-    fn download_later(self: &Rc<Self>, ino: u64, path: String, off: bool) {
+    fn download_later(self: &Rc<Self>, top: u64, ino: u64, base: String, path: String, off: bool) {
         if self
             .search
             .downloads
@@ -438,11 +509,13 @@ impl Inner {
                 d.done = done;
                 d.total = total;
             };
-            match index_open::open(inner.vault(), ino, inner.cache(), &mut progress).await {
+            match index_open::open_at(inner.vault(), ino, &base, inner.cache(), &mut progress).await
+            {
                 Ok(opened) => {
                     let loaded = Rc::new(Loaded {
                         path,
-                        opened: opened.unwrap_or_else(|| Opened::empty(ino, inner.cache())),
+                        top,
+                        opened: opened.unwrap_or_else(|| empty_at(ino, &base, inner.cache())),
                         off,
                         at: js_sys::Date::now(),
                     });
@@ -465,6 +538,54 @@ impl Inner {
             Err(_) => Arc::new(indexer::MemoryCache::default()),
         }
     }
+}
+
+/// An empty index at folder `ino`, `base` below its top.
+fn empty_at(ino: u64, base: &str, cache: Arc<dyn SegmentCache>) -> Opened {
+    let mut opened = Opened::empty(ino, cache);
+    opened.base = base.to_string();
+    opened
+}
+
+/// A top's partitions' states as one, for JavaScript: the top's first.
+fn merged_js(volume: String, parts: Vec<LoadedJs>) -> LoadedJs {
+    let mut parts = parts.into_iter();
+    let mut out = parts.next().unwrap_or_else(|| LoadedJs {
+        volume: String::new(),
+        indexed: false,
+        files: 0,
+        updated_ms: 0.0,
+        by: None,
+        meaning: false,
+        bytes: 0.0,
+        downloaded: false,
+        downloading: None,
+        download_error: None,
+        off: false,
+        photos: 0,
+        photos_seen: 0,
+    });
+    out.volume = volume;
+    for p in parts {
+        out.indexed |= p.indexed;
+        out.files += p.files;
+        if p.updated_ms > out.updated_ms {
+            out.updated_ms = p.updated_ms;
+            out.by = p.by;
+        }
+        out.meaning |= p.meaning;
+        out.bytes += p.bytes;
+        out.downloaded &= p.downloaded;
+        out.downloading = match (out.downloading, p.downloading) {
+            (Some(a), Some(b)) => Some((a.0 + b.0, a.1 + b.1)),
+            (a, b) => a.or(b),
+        };
+        out.download_error = out.download_error.or(p.download_error);
+        out.off |= p.off;
+        out.photos += p.photos;
+        out.photos_seen += p.photos_seen;
+    }
+    out
 }
 
 /// A volume that isn't downloaded here, for JavaScript.
@@ -572,11 +693,14 @@ impl Fs {
         let inner = Rc::clone(&self.0);
         promise(async move {
             let (ino, _) = inner.search_volume_at(&path).await?;
-            let head = index_open::head(inner.vault(), ino)
-                .await?
-                .unwrap_or_default();
+            let mut bytes = 0;
+            for (root, _) in inner.partitions(ino).await? {
+                if let Some(head) = index_open::head(inner.vault(), root).await? {
+                    bytes += head.generation.map_or(0, |g| g.1);
+                }
+            }
             Ok(Size {
-                bytes: head.generation.map_or(0, |g| g.1) as f64,
+                bytes: bytes as f64,
                 limit: inner.limits().0 as f64,
             })
         })
@@ -648,14 +772,23 @@ impl Fs {
         }
         let inner = Rc::clone(&self.0);
         promise(async move {
-            let chosen: Vec<(u64, Rc<Loaded>)> = inner
-                .search
-                .views
-                .borrow()
-                .iter()
-                .filter(|(_, l)| volumes.is_empty() || volumes.contains(&l.path))
-                .map(|(&ino, l)| (ino, Rc::clone(l)))
-                .collect();
+            // The loaded indexes of the tops asked for, each a partition its
+            // top still lists.
+            let chosen: Vec<(u64, Rc<Loaded>)> = {
+                let tops = inner.search.tops.borrow();
+                inner
+                    .search
+                    .views
+                    .borrow()
+                    .iter()
+                    .filter(|(_, l)| volumes.is_empty() || volumes.contains(&l.path))
+                    .filter(|(ino, l)| {
+                        tops.get(&l.top)
+                            .is_none_or(|(parts, _)| parts.iter().any(|(root, _)| root == *ino))
+                    })
+                    .map(|(&ino, l)| (ino, Rc::clone(l)))
+                    .collect()
+            };
             let mut vocabulary = Vocabulary::default();
             for (_, l) in &chosen {
                 vocabulary.extend(&l.opened.index.vocabulary());
@@ -836,25 +969,29 @@ impl Fs {
                 state,
                 facts: Vec::new(),
             };
-            let loaded = {
+            // The indexes of the top the file is in: its partitions'.
+            let loaded: Vec<Rc<Loaded>> = {
                 let views = inner.search.views.borrow();
+                let inside = |l: &&Rc<Loaded>| path.starts_with(&format!("{}/", l.path));
+                let longest = views.values().filter(inside).map(|l| l.path.len()).max();
                 views
                     .values()
-                    .filter(|l| path.starts_with(&format!("{}/", l.path)))
-                    .max_by_key(|l| l.path.len())
+                    .filter(inside)
+                    .filter(|l| Some(l.path.len()) == longest)
                     .map(Rc::clone)
+                    .collect()
             };
-            let Some(loaded) = loaded else {
+            if loaded.is_empty() {
                 return Ok(answer("not read"));
-            };
-            if loaded.off {
+            }
+            if loaded.iter().any(|l| l.off) {
                 return Ok(answer("none"));
             }
             let ino = match inner.resolve(&path).await {
                 Ok(attr) => attr.ino,
                 Err(_) => return Ok(answer("none")),
             };
-            Ok(match loaded.opened.index.row(ino) {
+            Ok(match loaded.iter().find_map(|l| l.opened.index.row(ino)) {
                 Some(row) => Facts {
                     state: "indexed",
                     facts: raft5fs_search::filter::describe(&row),

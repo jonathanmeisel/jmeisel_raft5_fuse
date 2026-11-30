@@ -1779,6 +1779,68 @@ test("files are found by their words and their meaning", async ({ browser }) => 
   expect(problems).toEqual([]);
 });
 
+test("a folder shared on its own is searched by whoever it is shared with, and only it", async ({ browser }) => {
+  // `raft5fs index` may first download its models.
+  test.setTimeout(300_000);
+  const owner = await (await browser.newContext()).newPage();
+  const guest = await (await browser.newContext()).newPage();
+  const problems = watch(owner);
+  const ownerWords = await enrol(owner, "opal");
+  const guestWords = await enrol(guest, "gus");
+  await login(owner, "opal");
+  await login(guest, "gus");
+  await addFolder(owner, "family");
+  await open(owner, "family");
+  await owner.locator("input[type=file]").setInputFiles([
+    { name: "budget.txt", mimeType: "text/plain", buffer: Buffer.from("The household budget for the whole year.") },
+  ]);
+  await expect(item(owner, "budget.txt")).toBeVisible(SLOW);
+  await addFolder(owner, "recipes");
+  await open(owner, "recipes");
+  await owner.locator("input[type=file]").setInputFiles([
+    { name: "soup.txt", mimeType: "text/plain", buffer: Buffer.from("Tomato soup with basil, for the cold days.") },
+  ]);
+  await expect(item(owner, "soup.txt")).toBeVisible(SLOW);
+
+  // Only recipes is shared, from inside family.
+  await owner.getByText("My files").first().click();
+  await open(owner, "family");
+  await sharing(owner, "recipes", "Share with someone");
+  await owner.getByLabel("User", { exact: true }).fill("gus");
+  await owner.getByRole("button", { name: "Share", exact: true }).click();
+  await owner.getByLabel("gus's safety code").fill(guestWords);
+  await owner.getByRole("button", { name: "Share", exact: true }).click();
+  await expect(owner.getByText(/Shared with gus/)).toBeVisible(SLOW);
+  await owner.getByRole("button", { name: "Done" }).click();
+
+  // The owner's desktop indexes family: recipes gets an index of its own.
+  await nativeIndex("opal", "family");
+
+  // The guest trusts the owner, and searches what was shared.
+  await guest.reload();
+  await login(guest, "gus");
+  await expect(guest.getByText(/A share needs checking/)).toBeVisible(SLOW);
+  await guest.getByRole("button", { name: "Review" }).click();
+  await guest.getByRole("button", { name: "Trust…" }).click();
+  await guest.getByLabel("Their safety code").fill(ownerWords);
+  await guest.getByRole("button", { name: "Trust", exact: true }).click();
+  await expect(guest.getByText(/You and opal are verified/)).toBeVisible(SLOW);
+  await guest.getByRole("button", { name: "Close" }).click();
+  await open(guest, "recipes");
+  await searchUntil(guest, "tomato soup", "recipes/soup.txt");
+  // What isn't shared never shows, though the search finds its best.
+  const budget = await search(guest, "household budget");
+  await expect(budget.getByRole("option").first().or(budget.getByText("Nothing found."))).toBeVisible(SLOW);
+  await expect(budget).not.toContainText("Searching", SLOW);
+  await expect(budget.getByRole("option").filter({ hasText: "budget.txt" })).toHaveCount(0);
+
+  // The owner finds both, the shared folder's file at its place in family.
+  await owner.getByText("My files").first().click();
+  await searchUntil(owner, "tomato soup", "family/recipes/soup.txt");
+  await searchUntil(owner, "household budget", "family/budget.txt");
+  expect(problems).toEqual([]);
+});
+
 test("a big index is searched once this browser downloads it, and a new generation replaces it", async ({ browser }) => {
   // `raft5fs index` may first download its models, and the page reads the
   // index again only a minute after it last did.

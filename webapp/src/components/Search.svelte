@@ -157,7 +157,7 @@
     const loaded = [];
     for (const r of results) {
       if (r.status === "fulfilled") loaded.push(r.value);
-      // A share of a folder inside a volume, or a group: not searched.
+      // A group, or the root: no index of its own.
       else if (r.reason?.code !== "EINVAL") throw r.reason;
     }
     if (loaded.some((l) => l.downloaded && l.bytes > PERSIST_BYTES)) keepStorage();
