@@ -8,6 +8,12 @@
 //! - **The index** is files in the volume's `INDEX_DIR`, sealed like any
 //!   other file there (raft5fs-search's `segment` and `manifest`). Each
 //!   device writes only its own files.
+//! - **Partitions** (`partitions`). A folder granted to someone has an
+//!   index of its own, in its own `INDEX_DIR`, of the files under it but
+//!   not under a deeper one; the volume's leaves them out. A pass over a
+//!   volume is a pass over each partition, its top first, under the
+//!   volume's one claim. A partition's records' paths start at its
+//!   folder.
 //! - **A pass** follows the volume's activity log from the newest cursor in
 //!   any manifest, and indexes what changed. It also indexes again what
 //!   this device can do more for than whoever indexed it (vectors a browser

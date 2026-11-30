@@ -410,6 +410,26 @@ fn a_volumes_partitions_are_read_as_one() {
 }
 
 #[test]
+fn a_partitions_index_holds_nothing_from_outside_its_folder() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    backend.enrol("carol");
+    let tester = vault(&backend, TESTER);
+    let (v, notes) = volume(&backend, &tester);
+    let rt = &backend.runtime;
+    rt.block_on(tester.grant(notes, "carol", false, OsStr::new("notes")))
+        .unwrap();
+    pass(&backend, &tester, v, new_id(), PassKind::Full).unwrap();
+    let carol = vault(&backend, "carol");
+    let hers = opened(&backend, &carol, notes).expect("notes has an index");
+    // Its own file only, by its path from notes: no name from above it,
+    // nor from beside it.
+    let paths: Vec<String> = hers.index.all_rows().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, ["tax.txt"]);
+    assert!(search(&backend, &carol, notes, "kingdom").is_empty());
+    assert!(search(&backend, &carol, notes, "photo").is_empty());
+}
+
+#[test]
 fn log_passes_find_changes_without_a_walk() {
     let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
     let rt = &backend.runtime;

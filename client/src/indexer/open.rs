@@ -1,6 +1,12 @@
 //! Reading a volume's index to search it: the generation's server files,
 //! kept piece by piece in a cache, and the recent segments.
 //!
+//! A volume with partitions (folders granted on their own, see
+//! `partitions`) has an index for each: `partitions_at` lists those to
+//! read from a top (a volume, or a granted folder), and `open_at` opens
+//! one with its folder's path before every path in it, so that they
+//! search as one.
+//!
 //! - `open`: the whole index. Every server file not cached yet is
 //!   downloaded, so what a client fetches never depends on a query.
 //! - `refresh`: what changed since, reading only new recent segments. A

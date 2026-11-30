@@ -113,8 +113,12 @@ client. The UI is [SVAR File Manager](https://svar.dev/svelte/filemanager/)
   can change a folder can show its links again (`LinkField.svelte`, in
   "Shared with…"): their secrets are in the folder's sealed grantee list.
 - Search: the box in the header (`Search.svelte`) searches the open
-  top-level folder, or with **All** every one, by words and by meaning (the
-  wasm `search`; `SETUP.txt` section 15). A result opens the file.
+  folder and what is under it, or with **All** everything this account
+  can open, by words and by meaning (the wasm `search`; `SETUP.txt`
+  section 15). A result opens the file. A top-level folder's indexes are
+  its own and those of the folders in it shared on their own
+  (partitions), read at once and searched as one; a folder shared on its
+  own with this account is searched by its own index.
   - The browser doesn't index: native devices (a mount, WebDAV, or
     `raft5fs index`) write the index, words, vectors and thumbnails. An
     upload from the app is found once a native device's next pass has

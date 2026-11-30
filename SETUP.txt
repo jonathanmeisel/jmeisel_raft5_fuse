@@ -1159,7 +1159,19 @@ words in them and by what they are about, not only by name. The servers can't re
 devices build the index, and keep it in the volume itself, as hidden
 files under .raft5fs-search at its root, sealed like every other file
 there. Whoever can read the volume can search it; whoever can write it
-can index it. A share of a folder inside a volume can't be searched yet.
+can index it.
+
+A folder inside a volume shared with someone on its own gets an index of
+its own, under its own .raft5fs-search, of the files under it: sealed
+with that folder's key, so whoever it is shared with can search it, and
+learns nothing of the rest of the volume. The volume's index leaves those
+files out, and a search of the volume reads both, as one. The volume's
+writers' devices index every such folder in the same pass, and give a
+folder shared later its own index at their next pass (its files are read
+again for it, once). A folder stays so after its share is revoked. Every
+device should run a version that knows this before a volume has such a
+folder: an older one would put the folder's files in the volume's index
+too.
 
   raft5fs search "tax receipts 2024"        every volume you can read
   raft5fs search --in photos "lake"         one volume
@@ -1303,7 +1315,8 @@ show.
 Indexing runs by itself. A mount or a WebDAV server indexes, in the
 background, each volume this account can write (not the Android build,
 which doesn't index at all, section 14). In the web app, the search box
-in the header searches the open top-level folder, or every one. Devices take turns: one claims a volume on the
+in the header searches the open folder and what is under it, or with
+All everything this account can open. Devices take turns: one claims a volume on the
 servers for a while, as with prunes (7.2), and others leave it alone.
 "Being indexed elsewhere" means another device of yours holds that
 claim; it says when the claim runs out. A pass renews
