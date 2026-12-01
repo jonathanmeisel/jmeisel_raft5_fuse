@@ -233,15 +233,32 @@ pub trait Ocr: MaybeSend + MaybeSync {
     /// The text in picture `bytes`: `Ok(None)` if it has none or can't be
     /// decoded, `Err` if OCR can't run here (its models).
     fn text<'a>(&'a self, bytes: Vec<u8>) -> BoxFuture<'a, Result<Option<String>, String>>;
+
+    /// The text in a scanned PDF's page pictures, and how many pages it
+    /// has: `Ok(None)` if this reads none.
+    fn scanned<'a>(&'a self, pdf: Vec<u8>) -> BoxFuture<'a, Result<Option<(String, u32)>, String>> {
+        let _ = pdf;
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// What leads a picture's text (OCR) in its record, after what its EXIF
 /// data says.
 pub const PICTURE_TEXT: &str = "Text in the picture:";
 
-/// The reader version of a photo read without OCR: a device that reads
-/// text in pictures reads it again if it looks like it holds text.
-pub const PHOTO_BEFORE_OCR: u32 = 3;
+/// The reader version of a photo or a PDF read without OCR: a device that
+/// reads text in pictures reads it again if it looks like it holds text
+/// (a photo), or has next to none (a PDF: a scan).
+pub const BEFORE_OCR: u32 = 3;
+
+/// The fewest words a page of a PDF has unless it is a scan.
+pub const SCAN_WORDS_PER_PAGE: u64 = 20;
+
+/// Whether a PDF of `words` words in `pages` pages looks scanned: its pages
+/// are pictures, with next to no text.
+pub fn looks_scanned(words: u64, pages: u32) -> bool {
+    words < SCAN_WORDS_PER_PAGE * u64::from(pages.max(1))
+}
 
 /// How many chunks go to the model at once.
 const EMBED_BATCH: usize = 16;
@@ -395,7 +412,7 @@ async fn ocr_due<'e>(
     let before = |ino: &u64| {
         files
             .get(ino)
-            .is_some_and(|k| k.kind == DocKind::Photo && k.reader == PHOTO_BEFORE_OCR)
+            .is_some_and(|k| k.kind == DocKind::Photo && k.reader == BEFORE_OCR)
     };
     if !files.keys().any(before) {
         return HashSet::new();
@@ -833,6 +850,8 @@ struct Known {
     image: Option<(String, bool)>,
     /// Whether a chunk is long enough to embed.
     embeddable: bool,
+    /// Whether it has next to no words for its pages (`looks_scanned`).
+    scanned: bool,
     /// Who made it and when, and who last changed it (`Meta`), carried to
     /// the file's next record.
     added_ms: u64,
@@ -865,6 +884,7 @@ impl Known {
             reader: r.reader,
             image: r.image.clone(),
             embeddable: r.embeddable,
+            scanned: looks_scanned(u64::from(r.words), r.meta.pages),
             added_ms: r.meta.added_ms,
             added_by: r.meta.added_by.clone(),
             changed_by: r.meta.changed_by.clone(),
@@ -1147,10 +1167,17 @@ impl Pass<'_> {
         {
             return false;
         }
-        // A photo read without OCR: read again for its text only if it
-        // looks like it holds some (`ocr_due`), else as it is.
-        let before_ocr = old.kind == DocKind::Photo && old.reader == PHOTO_BEFORE_OCR;
-        if before_ocr && self.ocr_due.contains(&ino) && self.stats.ocr_failed.is_none() {
+        // A photo or a PDF read without OCR: read again for its text only
+        // if it looks like a photo of text (`ocr_due`) or a scan, else as
+        // it is.
+        let format = Format::of(name);
+        let before_ocr =
+            old.reader == BEFORE_OCR && (old.kind == DocKind::Photo || format == Format::Pdf);
+        if before_ocr
+            && self.tools.ocr.is_some()
+            && self.stats.ocr_failed.is_none()
+            && (self.ocr_due.contains(&ino) || (format == Format::Pdf && old.scanned))
+        {
             return false;
         }
         // Read by older readers, which found less in it than these would.
@@ -1264,6 +1291,58 @@ impl Pass<'_> {
         Ok(())
     }
 
+    /// What was read of PDF `pdf` (`got`), with the text in its page
+    /// pictures if it looks scanned (OCR). Sets `judged` unless OCR failed.
+    async fn with_scan(
+        &mut self,
+        pdf: Vec<u8>,
+        got: Option<Extracted>,
+        judged: &mut bool,
+    ) -> Option<Extracted> {
+        let (words, pages) = got.as_ref().map_or((0, 0), |ex| {
+            (
+                ex.text.split_whitespace().count() as u64,
+                ex.extra.meta.pages,
+            )
+        });
+        if !looks_scanned(words, pages) {
+            *judged = true;
+            return got;
+        }
+        let Some(ocr) = self.tools.ocr.clone() else {
+            return got;
+        };
+        match ocr.scanned(pdf).await {
+            Ok(None) => {
+                *judged = true;
+                got
+            }
+            Ok(Some((text, pages))) => {
+                *judged = true;
+                self.stats.pictures_read += 1;
+                let mut ex = got.unwrap_or_else(|| Extracted {
+                    kind: DocKind::Text,
+                    text: String::new(),
+                    extra: Extra {
+                        reader: extract::READER,
+                        ..Extra::default()
+                    },
+                    thumb: None,
+                });
+                ex.kind = DocKind::Text;
+                ex.text = format!("{}\n\n{text}", ex.text.trim_end())
+                    .trim_start()
+                    .to_string();
+                ex.extra.meta.pages = ex.extra.meta.pages.max(pages);
+                Some(ex)
+            }
+            Err(e) => {
+                self.stats.ocr_failed = Some(e);
+                got
+            }
+        }
+    }
+
     /// Indexes file `ino` at `path`, unless the index has it as it is now.
     async fn upsert(&mut self, ino: u64, attr: &Attr, path: String) -> Result<(), FsError> {
         self.beat();
@@ -1295,6 +1374,8 @@ impl Pass<'_> {
         // The picture's text, read (OCR) if it looks like it holds some;
         // `None` if it wasn't tried.
         let mut picture_text: Option<Option<String>> = None;
+        // Whether a PDF was judged here for whether it is a scan.
+        let mut pdf_judged = false;
         let media = matches!(Format::of(&name), Format::Video | Format::Audio);
         let extracted = if media && most > 0 {
             match read_media(self.vault, ino, attr.size, &name).await {
@@ -1353,7 +1434,15 @@ impl Pass<'_> {
                             }
                         }
                     }
-                    extract.extract(&name, bytes).await
+                    let pdf = (Format::of(&name) == Format::Pdf
+                        && self.tools.ocr.is_some()
+                        && self.stats.ocr_failed.is_none())
+                    .then(|| bytes.clone());
+                    let got = extract.extract(&name, bytes).await;
+                    match pdf {
+                        Some(pdf) => self.with_scan(pdf, got, &mut pdf_judged).await,
+                        None => got,
+                    }
                 }
                 Err(e) if e.errno == errno::ENOENT => return self.gone(ino).await,
                 Err(e) => {
@@ -1391,9 +1480,21 @@ impl Pass<'_> {
             // Not judged for its text here (no OCR, or OCR failed, or no
             // image vector to judge by): a device that reads text in
             // pictures reads it again.
-            if picture_text.is_none() && extra.reader > PHOTO_BEFORE_OCR {
-                extra.reader = PHOTO_BEFORE_OCR;
+            if picture_text.is_none() && extra.reader > BEFORE_OCR {
+                extra.reader = BEFORE_OCR;
             }
+        }
+        // A PDF with next to no text, not judged here: a device that reads
+        // text in pictures reads it again.
+        if Format::of(&name) == Format::Pdf
+            && !pdf_judged
+            && extra.reader > BEFORE_OCR
+            && looks_scanned(
+                pieces.iter().map(|(c, _)| u64::from(c.len)).sum(),
+                extra.meta.pages,
+            )
+        {
+            extra.reader = BEFORE_OCR;
         }
         self.author(ino, replaced.as_ref(), &mut extra.meta);
         // Its thumbnail goes in the thumbnails file of the segment that

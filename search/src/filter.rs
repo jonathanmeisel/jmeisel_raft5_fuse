@@ -1113,9 +1113,9 @@ pub fn describe(r: &Row) -> Vec<(&'static str, String)> {
     let current = crate::extract::reader_of(crate::extract::Format::of(name));
     out.push((
         "Reader",
-        if r.kind == crate::record::DocKind::Photo && r.reader == 3 && current == 4 {
-            "3 (its text wasn't read: read again if it looks like it holds some, at a \
-             device that reads text in pictures)"
+        if r.reader == 3 && current == 4 {
+            "3 (no text read from its pictures: read again for it if it looks like it \
+             holds some, at a device that reads text in pictures)"
                 .to_string()
         } else if r.reader < current {
             format!(

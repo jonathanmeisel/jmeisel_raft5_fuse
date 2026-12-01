@@ -8,6 +8,7 @@ pub mod clip;
 pub mod embed;
 pub mod manifest;
 pub mod ocr;
+pub mod scan;
 pub mod texty;
 
 use std::sync::Arc;

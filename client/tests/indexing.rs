@@ -976,7 +976,6 @@ fn a_file_one_device_could_not_read_is_read_by_one_that_can() {
     let reads_pdf = Tools {
         extract: Arc::new(PdfToo),
         embed: None,
-
         image: None,
         ocr: None,
     };
@@ -1014,7 +1013,6 @@ fn files_read_by_older_readers_are_read_again() {
     let old = Tools {
         extract: Arc::new(OldReader),
         embed: None,
-
         image: None,
         ocr: None,
     };
@@ -1066,7 +1064,6 @@ fn thumbnails_are_kept_beside_their_records_and_read_back() {
     let tools = Tools {
         extract: Arc::new(Thumbs),
         embed: None,
-
         image: None,
         ocr: None,
     };
@@ -1748,7 +1745,7 @@ fn photos_and_tracks_keep_the_facts_filters_read() {
     let photo = row_of(&backend, &tester, v, "lisbon.jpg");
     assert_eq!(photo.meta.camera, "Apple iPhone 13");
     // Read with no OCR: left for a device that reads text in pictures.
-    assert_eq!(photo.reader, raft5fs_client::indexer::PHOTO_BEFORE_OCR);
+    assert_eq!(photo.reader, raft5fs_client::indexer::BEFORE_OCR);
     let ride = row_of(&backend, &tester, v, "ride.gpx");
     assert_eq!(ride.meta.activity, raft5fs_search::record::Activity::Ride);
 }
@@ -2024,6 +2021,11 @@ impl raft5fs_client::indexer::Ocr for FakeOcr {
             }
         })
     }
+
+    fn scanned<'a>(&'a self, _: Vec<u8>) -> Boxed<'a, Result<Option<(String, u32)>, String>> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok(Some(("signed contract 9921".into(), 2))) })
+    }
 }
 
 fn ocr_tools(ocr: Option<&Arc<FakeOcr>>) -> Tools {
@@ -2083,7 +2085,7 @@ fn photos_read_before_ocr(compacted: bool) {
     assert_eq!(first.compacted, compacted);
     assert_eq!(
         row_of(&backend, &tester, v, "receipt.jpg").reader,
-        raft5fs_client::indexer::PHOTO_BEFORE_OCR
+        raft5fs_client::indexer::BEFORE_OCR
     );
     let ocr = Arc::new(FakeOcr::default());
     let stats = run(&ocr_tools(Some(&ocr)));
@@ -2124,7 +2126,7 @@ fn ocr_that_fails_leaves_the_pictures_for_a_later_pass() {
     for name in ["a.jpg", "b.jpg"] {
         assert_eq!(
             row_of(&backend, &tester, v, name).reader,
-            raft5fs_client::indexer::PHOTO_BEFORE_OCR
+            raft5fs_client::indexer::BEFORE_OCR
         );
     }
     ocr.broken.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -2134,4 +2136,43 @@ fn ocr_that_fails_leaves_the_pictures_for_a_later_pass() {
     let mut found = search(&backend, &tester, v, "4711");
     found.sort();
     assert_eq!(found, ["a.jpg", "b.jpg"]);
+}
+
+#[test]
+fn a_scanned_pdf_is_read_for_its_text_and_others_are_not() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    // PdfToo reads a PDF's bytes as its text: next to none for the scan.
+    write(&backend, &tester, v, "scan.pdf", b"%scan");
+    let long = "the lease for the flat runs for two years from March and the rent is due on the first day of each month with no exceptions";
+    write(&backend, &tester, v, "lease.pdf", long.as_bytes());
+    let tools = |ocr: Option<&Arc<FakeOcr>>| Tools {
+        extract: Arc::new(PdfToo),
+        embed: None,
+        image: None,
+        ocr: ocr.map(|o| Arc::clone(o) as Arc<dyn raft5fs_client::indexer::Ocr>),
+    };
+    // A device without OCR: the scan is left for one with it.
+    let id = new_id();
+    pass_with(&backend, &tester, v, id, PassKind::Auto, &tools(None)).unwrap();
+    assert_eq!(
+        row_of(&backend, &tester, v, "scan.pdf").reader,
+        raft5fs_client::indexer::BEFORE_OCR
+    );
+    assert_eq!(
+        row_of(&backend, &tester, v, "lease.pdf").reader,
+        raft5fs_search::extract::READER
+    );
+    let ocr = Arc::new(FakeOcr::default());
+    let stats = pass_with(&backend, &tester, v, id, PassKind::Auto, &tools(Some(&ocr))).unwrap();
+    assert_eq!(stats.indexed, 1, "the scan only");
+    assert_eq!(asked(&ocr), 1);
+    assert_eq!(search(&backend, &tester, v, "9921"), ["scan.pdf"]);
+    let scan = row_of(&backend, &tester, v, "scan.pdf");
+    assert_eq!(scan.reader, raft5fs_search::extract::READER);
+    assert_eq!(scan.meta.pages, 2);
+    let stats = pass_with(&backend, &tester, v, id, PassKind::Full, &tools(Some(&ocr))).unwrap();
+    assert_eq!(stats.indexed, 0);
+    assert_eq!(asked(&ocr), 1);
 }

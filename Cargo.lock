@@ -3550,6 +3550,7 @@ name = "raft5fs-indexer"
 version = "0.1.0"
 dependencies = [
  "image",
+ "lopdf",
  "ocrs",
  "pdf-extract",
  "raft5fs-client",

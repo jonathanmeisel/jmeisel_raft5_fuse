@@ -2,7 +2,8 @@
 //! and one that reads each line. Native clients only.
 //!
 //! - **Which pictures:** only those whose image vector looks like it holds
-//!   text (`texty`), so most photos are never read.
+//!   text (`texty`), so most photos are never read; and the page pictures
+//!   of PDFs with next to no text: scans (`scan`).
 //! - **The picture** is turned upright and shrunk to at most `MAX_SIDE`
 //!   pixels on its long side first: that keeps the time per picture near
 //!   half a second, and loses little.
@@ -103,6 +104,19 @@ impl Ocr for Reader {
         }
     }
 
+    fn scanned<'a>(
+        &'a self,
+        pdf: Vec<u8>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Option<(String, u32)>, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let engine = self.engine()?;
+            tokio::task::spawn_blocking(move || Ok(read_scan(&engine, &pdf)))
+                .await
+                .map_err(|e| format!("OCR stopped: {e}"))?
+        })
+    }
+
     fn text<'a>(
         &'a self,
         bytes: Vec<u8>,
@@ -124,6 +138,26 @@ impl Ocr for Reader {
             .map_err(|e| format!("OCR stopped: {e}"))?
         })
     }
+}
+
+/// The text in scanned PDF `pdf`'s page pictures, a page a paragraph, and
+/// how many pages it has. `None` if it has no pictures this reads, or no
+/// text in them.
+pub fn read_scan(engine: &OcrEngine, pdf: &[u8]) -> Option<(String, u32)> {
+    let (pictures, pages) = crate::scan::page_pictures(pdf)?;
+    let mut text = String::new();
+    for img in pictures {
+        if let Some(t) = read(engine, shrink(img)) {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&t);
+        }
+        if text.chars().count() >= MAX_CHARS {
+            break;
+        }
+    }
+    (!text.is_empty()).then_some((text, pages))
 }
 
 fn shrink(img: DynamicImage) -> DynamicImage {
@@ -203,5 +237,27 @@ mod tests {
         let lisbon = include_bytes!("../../webapp/tests/fixtures/lisbon.jpg");
         let v = clip.image_now(lisbon, 1).unwrap().unwrap();
         assert!(!reader.looks_like_text(&v));
+    }
+
+    /// With the real models: a scanned PDF of the receipt is read.
+    #[test]
+    #[ignore = "needs the OCR models"]
+    fn a_scanned_pdf_is_read() {
+        use lopdf::dictionary;
+        let receipt =
+            image::load_from_memory(include_bytes!("../../webapp/tests/fixtures/receipt.png"))
+                .unwrap();
+        let mut dict = dictionary! {
+            "Width" => i64::from(receipt.width()),
+            "Height" => i64::from(receipt.height()),
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        };
+        dict.set("Filter", "DCTDecode");
+        let pdf = crate::scan::tests::pdf_of(vec![(dict, crate::scan::tests::jpeg_of(&receipt))]);
+        let engine = load_engine().unwrap();
+        let (text, pages) = read_scan(&engine, &pdf).unwrap();
+        assert_eq!(pages, 1);
+        assert!(text.contains("4711"), "{text}");
     }
 }
