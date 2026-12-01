@@ -100,6 +100,28 @@ pub const THUMB_PX: u32 = 256;
 ///   recordings' headers (`media`).
 pub const READER: u32 = 3;
 
+/// The reader version at which the reader of `format` last found more in
+/// a file. A file whose record has an older one is read again; one of
+/// another format is not, so that a change to one reader doesn't
+/// download every file again.
+pub fn reader_of(format: Format) -> u32 {
+    match format {
+        Format::Plain
+        | Format::Html
+        | Format::Docx
+        | Format::Pptx
+        | Format::Xlsx
+        | Format::OpenDocument
+        | Format::Gpx
+        | Format::Tcx
+        | Format::Photo
+        | Format::Pdf
+        | Format::Video
+        | Format::Audio
+        | Format::Other => 3,
+    }
+}
+
 /// The text of file `name`, or `None` if this crate does not read its
 /// format (`Other` and `Pdf`) or the file is damaged.
 pub fn extract(name: &str, bytes: &[u8]) -> Option<Extracted> {
@@ -168,6 +190,18 @@ mod tests {
         assert_eq!(Format::of("clip.MOV"), Format::Video);
         assert_eq!(Format::of("memo.m4a"), Format::Audio);
         assert_eq!(Format::of("Makefile"), Format::Other);
+    }
+
+    /// A record is written with `READER`, so no format may need a newer
+    /// one: its files would be read again at every pass.
+    #[test]
+    fn no_format_needs_a_newer_reader_than_records_get() {
+        for name in [
+            "a.txt", "a.html", "a.docx", "a.pptx", "a.xlsx", "a.odt", "a.gpx", "a.tcx", "a.jpg",
+            "a.pdf", "a.mp4", "a.mp3", "a",
+        ] {
+            assert!(reader_of(Format::of(name)) <= READER, "{name}");
+        }
     }
 
     #[test]

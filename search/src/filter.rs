@@ -1109,7 +1109,8 @@ pub fn describe(r: &Row) -> Vec<(&'static str, String)> {
         None => {}
     }
     out.push(("Searched by", search.join("; ")));
-    let current = crate::extract::READER;
+    let name = r.path.rsplit('/').next().unwrap_or(&r.path);
+    let current = crate::extract::reader_of(crate::extract::Format::of(name));
     out.push((
         "Reader",
         if r.reader < current {

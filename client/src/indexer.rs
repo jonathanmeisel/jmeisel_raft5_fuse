@@ -1022,8 +1022,8 @@ impl Pass<'_> {
     /// model, from a model it doesn't supersede (`Embed::replaces`), or
     /// none for an indexer with none. A record with no chunk long enough to
     /// embed has nothing to embed, but one another device couldn't read
-    /// (`Unread`) is read here if it can be, and so is one that older
-    /// readers read (`extract::READER`).
+    /// (`Unread`) is read here if it can be, and so is one that an older
+    /// reader of its format read (`extract::reader_of`).
     fn embedded_as_now(&self, old: &Known) -> bool {
         let name = old.path.rsplit('/').next().unwrap_or(&old.path);
         if old.kind == DocKind::Unread && self.tools.extract.reads(name) >= old.stamp.size {
@@ -1041,7 +1041,7 @@ impl Pass<'_> {
             return false;
         }
         // Read by older readers, which found less in it than these would.
-        if old.reader < extract::READER
+        if old.reader < extract::reader_of(Format::of(name))
             && !matches!(Format::of(name), Format::Other)
             && self.tools.extract.reads(name) > 0
         {
