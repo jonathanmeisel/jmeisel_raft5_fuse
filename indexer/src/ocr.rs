@@ -21,6 +21,7 @@ use image::DynamicImage;
 use image::imageops::FilterType;
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use raft5fs_client::indexer::Ocr;
+pub use raft5fs_client::indexer::PICTURE_TEXT;
 
 use crate::clip::Clip;
 use crate::texty::Texty;
@@ -43,7 +44,8 @@ pub fn wanted() -> bool {
     )
 }
 
-fn load_engine() -> Result<OcrEngine, String> {
+/// The OCR engine, its models downloaded first if need be.
+pub fn engine() -> Result<OcrEngine, String> {
     let manifest = crate::manifest::model("ocr");
     let dir = cache_dir();
     manifest.fetch(&dir)?;
@@ -76,9 +78,7 @@ impl Reader {
     }
 
     fn engine(&self) -> Result<Arc<OcrEngine>, String> {
-        self.engine
-            .get_or_init(|| load_engine().map(Arc::new))
-            .clone()
+        self.engine.get_or_init(|| engine().map(Arc::new)).clone()
     }
 
     /// The text in `bytes`, on this thread: `Ok(None)` for a picture that
@@ -160,7 +160,8 @@ pub fn read_scan(engine: &OcrEngine, pdf: &[u8]) -> Option<(String, u32)> {
     (!text.is_empty()).then_some((text, pages))
 }
 
-fn shrink(img: DynamicImage) -> DynamicImage {
+/// Shrunk to at most `MAX_SIDE` pixels on its long side.
+pub fn shrink(img: DynamicImage) -> DynamicImage {
     if img.width().max(img.height()) <= MAX_SIDE {
         img
     } else {
@@ -255,7 +256,7 @@ mod tests {
         };
         dict.set("Filter", "DCTDecode");
         let pdf = crate::scan::tests::pdf_of(vec![(dict, crate::scan::tests::jpeg_of(&receipt))]);
-        let engine = load_engine().unwrap();
+        let engine = engine().unwrap();
         let (text, pages) = read_scan(&engine, &pdf).unwrap();
         assert_eq!(pages, 1);
         assert!(text.contains("4711"), "{text}");
