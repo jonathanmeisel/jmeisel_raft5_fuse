@@ -23,3 +23,8 @@ candle-core = { version = "0.11.1", default-features = false }
 flate2 = "1"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# The OCR engines' comparison (examples/ocr_spike.rs).
+ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+unicode-normalization = "0.1"
