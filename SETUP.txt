@@ -1312,6 +1312,23 @@ devices yet, which can't decode them. raft5fs index --status, and the
 search panel, say how many of a volume's photos can be found by what they
 show.
 
+Text in pictures. Native devices also read the text in the photos that
+look like they hold some, such as screenshots, receipts, forms, signs and
+photographed pages, and in scanned PDFs (fewer than 20 words a page),
+so that they are found by the words in them. The photo model picks them by
+what they show: most photos (about 93% of ordinary ones) are never read,
+and a picture takes about half a second. The text is read with ocrs
+(about 12 MB of models, downloaded on first use), which reads Latin
+letters without accents: "estación" is found as "estacion". Of a scanned
+PDF, the picture on each of its first 30 pages is read (JPEG, gray, colour
+or black-and-white; old fax-style scans are left out). After an update,
+a device's next pass reads the photos indexed before that look like they
+hold text, judged by their stored image vectors, so no other photo is
+downloaded again, and the PDFs with next to no text. raft5fs index
+--texty-report lists the photos it would read, and changes nothing. To
+leave it to other devices (a slow machine), give raft5fs index --no-ocr,
+or set RAFT5FS_OCR=off for a mount or a WebDAV server.
+
 Indexing runs by itself. A mount or a WebDAV server indexes, in the
 background, each volume this account can write (not the Android build,
 which doesn't index at all, section 14). In the web app, the search box

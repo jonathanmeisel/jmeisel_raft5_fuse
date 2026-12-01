@@ -1958,6 +1958,32 @@ function gpxRide(name, a, b) {
   return `<gpx><trk><name>${name}</name><type>cycling</type><trkseg>${points.join("")}</trkseg></trk></gpx>`;
 }
 
+test("the text in a picture of a receipt is read, and found by its words", async ({ browser }) => {
+  // `raft5fs index` may first download its models.
+  test.setTimeout(300_000);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const problems = watch(page);
+  await enrol(page, "rex");
+  await login(page, "rex");
+  await addFolder(page, "papers");
+  await open(page, "papers");
+  await page.locator("input[type=file]").setInputFiles([
+    { name: "receipt.png", mimeType: "image/png", buffer: fixture("receipt.png") },
+    { name: "IMG_0412.jpg", mimeType: "image/jpeg", buffer: fixture("lisbon.jpg") },
+  ]);
+  await expect(item(page, "IMG_0412.jpg")).toBeVisible(SLOW);
+  // Only the receipt looks like it holds text, so only it is read.
+  const out = await nativeIndex("rex", "papers");
+  expect(out).toContain("text read in 1 pictures");
+  expect(cli("rex", ["index", "--texty-report", "papers"])).toMatch(/1 of 2 photos[^]*\/papers\/receipt\.png/);
+  const found = await searchUntil(page, "invoice 4711", "papers/receipt.png");
+  await expect(found.getByRole("option").first()).toContainText("papers/receipt.png");
+  await expect(found.getByRole("option").filter({ hasText: "IMG_0412.jpg" })).toHaveCount(0);
+  expect(problems).toEqual([]);
+  await context.close();
+});
+
 test("photos are found by where and when they were taken, and rides by where they go", async ({ browser }) => {
   // `raft5fs index` may first download its models.
   test.setTimeout(300_000);

@@ -24,6 +24,11 @@
 //!   and the record names the model. A record from another model, or from
 //!   none, counts as out of date: the next pass that sees it embeds it
 //!   again.
+//! - **Text in pictures.** With an `Ocr`, a photo whose image vector looks
+//!   like it holds text, and a PDF with next to no text (a scan), get the
+//!   text read in them. One read without (`BEFORE_OCR`) is read again by a
+//!   device with OCR only if it looks so: a photo by its stored vector, so
+//!   other photos aren't downloaded again.
 //! - **Resumable.** A pass stores what it has every `SEGMENT_ENTRIES`
 //!   files, or sooner once they reach about `SEGMENT_BYTES`. A pass cut
 //!   short is finished by whoever claims the volume

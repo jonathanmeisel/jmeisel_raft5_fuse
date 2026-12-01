@@ -1,6 +1,6 @@
 [package]
 name = "raft5fs-indexer"
-description = "Search indexing for native clients: the text of files that raft5fs-search can't read alone (PDF), and embeddings with the search models on candle (raft5fs-embed)."
+description = "Search indexing for native clients: the text of files that raft5fs-search can't read alone (PDF), the text in pictures and scans (OCR, with ocrs), and embeddings with the search models on candle (raft5fs-embed)."
 version.workspace = true
 edition.workspace = true
 

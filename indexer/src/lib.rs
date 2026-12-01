@@ -1,5 +1,7 @@
 //! Search indexing for native clients: `Native` reads everything that
-//! raft5fs-search reads, and PDF too; `embed` runs the embedding model.
+//! raft5fs-search reads, and PDF too; `embed` runs the embedding model;
+//! `ocr` reads the text in pictures that hold some (`texty`) and in
+//! scanned PDFs (`scan`).
 //!
 //! PDF parsing is slow and can panic on damaged files, so it runs on a
 //! blocking thread, and a panic there only means "no text".
