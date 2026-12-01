@@ -59,6 +59,11 @@ pub struct IndexArgs {
     /// search matches it by. Changes nothing.
     #[arg(long, value_name = "PATH", conflicts_with_all = ["full", "dry_run", "status", "check_recall"])]
     pub show: Option<String>,
+    /// List the photos that look like they hold text (screenshots,
+    /// receipts, documents), which indexing reads the text of, judged by
+    /// their stored image vectors. Changes nothing and downloads no photo.
+    #[arg(long, conflicts_with_all = ["full", "dry_run", "status", "check_recall", "show"])]
+    pub texty_report: bool,
 }
 
 #[derive(Args)]
@@ -306,6 +311,47 @@ pub fn index(connect: &ConnectArgs, args: IndexArgs) -> Outcome {
                         "{label}: {files} files{pictures}{split}; last indexed {}{by}",
                         ago(p.updated_ms)
                     );
+                }
+                Err(e) => {
+                    println!("{label}: {e}");
+                    failed = true;
+                }
+            }
+        }
+        return Ok(if failed { 2 } else { 0 });
+    }
+    if args.texty_report {
+        let clip = raft5fs_indexer::clip::Clip::cached();
+        let texty = raft5fs_indexer::texty::Texty::new(&clip)
+            .map_err(|e| format!("cannot load the photo model: {e}"))?;
+        for (label, ino) in volumes {
+            match runtime.block_on(open_all(&vault, ino)) {
+                Ok(parts) if parts.is_empty() => println!("{label}: not indexed yet"),
+                Ok(parts) => {
+                    let mut photos = 0;
+                    let mut picked = Vec::new();
+                    for o in &parts {
+                        let vectors = runtime.block_on(open::photo_vectors(o, CLIP_MODEL));
+                        photos += vectors.len();
+                        for row in o.index.all_rows() {
+                            if let Some(v) = vectors.get(&row.ino) {
+                                let score = texty.score(v);
+                                if score >= texty.threshold() {
+                                    picked.push((score, row.path));
+                                }
+                            }
+                        }
+                    }
+                    picked.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    let share = picked.len() as f64 * 100.0 / photos.max(1) as f64;
+                    println!(
+                        "{label}: {} of {photos} photos with image vectors look like they hold \
+                         text ({share:.1}%):",
+                        picked.len()
+                    );
+                    for (score, path) in picked {
+                        println!("  {score:.3}  /{label}/{path}");
+                    }
                 }
                 Err(e) => {
                     println!("{label}: {e}");

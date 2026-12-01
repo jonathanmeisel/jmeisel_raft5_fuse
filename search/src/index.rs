@@ -396,6 +396,50 @@ impl Index {
         out
     }
 
+    /// The image vectors from `model` of the live photos, by inode: the
+    /// recent records' and the generation's, from its photo cluster pieces
+    /// (`piece` gives one's bytes). A piece `piece` lacks leaves its photos
+    /// out. Stored vectors let a photo be judged without its file.
+    pub fn photo_vectors(
+        &self,
+        model: &str,
+        piece: impl Fn(PieceId) -> Option<Vec<u8>>,
+    ) -> HashMap<u64, Vec<f32>> {
+        let floats = |v: &crate::record::Vector| -> Vec<f32> {
+            v.values.iter().map(|&x| f32::from(x) * v.scale).collect()
+        };
+        let mut out = HashMap::new();
+        let s = self.source();
+        if let Some(g) = s.generation
+            && g.header.clip_model == model
+        {
+            for p in g.header.pieces_of(Kind::PhotoCluster) {
+                let Some(entries) = piece(p.id)
+                    .and_then(|b| crate::generation::decode_cluster(Kind::PhotoCluster, &b).ok())
+                else {
+                    continue;
+                };
+                for e in entries {
+                    if !s.is_dead(e.file)
+                        && let Some(row) = g.rows.get(e.file as usize)
+                        && !e.vector.values.is_empty()
+                    {
+                        out.insert(row.ino, floats(&e.vector));
+                    }
+                }
+            }
+        }
+        for r in self.recent.live_records() {
+            if let Some((m, v)) = &r.extra.image
+                && m == model
+                && !v.values.is_empty()
+            {
+                out.insert(r.ino, floats(v));
+            }
+        }
+        out
+    }
+
     /// Photos, and how many have an image vector from `model`.
     pub fn photos(&self, model: &str) -> (usize, usize) {
         let (mut n, mut with) = self.recent.photos(model);

@@ -37,6 +37,9 @@ pub struct Model {
     #[serde(default)]
     pub max_tokens: usize,
     pub files: Vec<File>,
+    /// mCLIP's descriptions of pictures with text (`texty`).
+    #[serde(default)]
+    pub texty: Option<crate::texty::Pins>,
 }
 
 #[derive(Debug, Deserialize)]

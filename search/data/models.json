@@ -1,5 +1,5 @@
 {
-  "about": "Every model search uses, pinned: the one place to change one (see search/src/vector.rs, 'Changing a model'). Native clients (raft5fs-indexer) and the web app (embedWorker.js, scripts/fetch-models.mjs) read it, and raft5fs-search turns names, sizes and thresholds into its constants when it builds (search/build.rs). The files are raft5fs-embed's: converted from their sources by its `convert` example (the models workflow checks them) and attached to a release (embed/MODELS-NOTICE.txt gives their sources and licences). Each file: its role, where it comes from, its SHA-256 and size, which clients use it, and for the web app the size of the pieces it is cut into (under GitHub Pages' 100 MB a file; 0 for whole). Each model also gives: its vectors' size (dims); the models it replaces, whose vectors devices make again; what goes before a query and a passage; how its vector is pooled (cls, mean); the most tokens it reads; and how search tells a match from a miss (search: floor, margin from the best match, z: how far above the mean of a query's scores, and for text minWords, the fewest words a chunk needs to be embedded), measured as search/src/view.rs says. A file marked trained (the text model's query labeller, labeller.gguf) is not converted: raft5fs-eval's train_labeller example makes it, and it is uploaded by hand; clients work without it, reading queries by rules only. The text model's labeller says whether clients use it (enabled), how many of the model's layers it shares (from), and how sure it must be of a span to filter by it (minConfidence), chosen on the dev queries by raft5fs-eval's compare_labeller example.",
+  "about": "Every model search uses, pinned: the one place to change one (see search/src/vector.rs, 'Changing a model'). Native clients (raft5fs-indexer) and the web app (embedWorker.js, scripts/fetch-models.mjs) read it, and raft5fs-search turns names, sizes and thresholds into its constants when it builds (search/build.rs). The files are raft5fs-embed's: converted from their sources by its `convert` example (the models workflow checks them) and attached to a release (embed/MODELS-NOTICE.txt gives their sources and licences). Each file: its role, where it comes from, its SHA-256 and size, which clients use it, and for the web app the size of the pieces it is cut into (under GitHub Pages' 100 MB a file; 0 for whole). Each model also gives: its vectors' size (dims); the models it replaces, whose vectors devices make again; what goes before a query and a passage; how its vector is pooled (cls, mean); the most tokens it reads; and how search tells a match from a miss (search: floor, margin from the best match, z: how far above the mean of a query's scores, and for text minWords, the fewest words a chunk needs to be embedded), measured as search/src/view.rs says. A file marked trained (the text model's query labeller, labeller.gguf) is not converted: raft5fs-eval's train_labeller example makes it, and it is uploaded by hand; clients work without it, reading queries by rules only. The text model's labeller says whether clients use it (enabled), how many of the model's layers it shares (from), and how sure it must be of a span to filter by it (minConfidence), chosen on the dev queries by raft5fs-eval's compare_labeller example. The image model's texty says which pictures look like they hold text, so that indexers read their text (OCR): descriptions of pictures with text (prompts) and of ordinary photos (others), and how much nearer the first a picture must be (threshold), chosen with raft5fs-eval's texty example.",
   "models": {
     "text": {
       "name": "multilingual-e5-small-q8_0@614241f",
@@ -139,7 +139,34 @@
             "native"
           ]
         }
-      ]
+      ],
+      "texty": {
+        "prompts": [
+          "a screenshot of a phone screen",
+          "a screenshot of a chat conversation",
+          "a photo of a printed receipt",
+          "a scanned document",
+          "a page of printed text",
+          "a filled-in paper form",
+          "a photo of a whiteboard with writing",
+          "a photo of a sign with words",
+          "a restaurant menu",
+          "a handwritten note"
+        ],
+        "others": [
+          "a photo of people",
+          "a selfie",
+          "a landscape",
+          "a photo of a pet",
+          "food on a plate",
+          "a building",
+          "a beach",
+          "children playing",
+          "a city street",
+          "a group photo at a party"
+        ],
+        "threshold": 0.02
+      }
     }
   },
   "ranking": {

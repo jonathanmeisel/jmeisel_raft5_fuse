@@ -561,3 +561,31 @@ fn each_result_says_how_its_score_was_made() {
         }
     }
 }
+
+/// Stored photo vectors come back by inode, from the generation and from
+/// recent records, without a dead file's: the OCR catch-up judges old
+/// photos by them.
+#[test]
+fn stored_photo_vectors_come_back_by_inode() {
+    let records: Vec<Record> = (1..=40)
+        .map(|i| record(i, 10, i as usize % TOPICS.len(), ""))
+        .collect();
+    // Photo 5 is replaced by a newer record; photo 10 is gone.
+    let mut newer = record(5, 20, 2, "");
+    newer.extra.image = Some((CLIP_MODEL.to_string(), quantize(&vector(4, 99))));
+    let recent = vec![Entry::Record(newer), Entry::Gone { ino: 10, at_ms: 20 }];
+    let (index, all) = indexed(&records, recent, config(50, 4));
+    let got = index.photo_vectors(CLIP_MODEL, |id| all.get(&id).cloned());
+    let mut inos: Vec<u64> = got.keys().copied().collect();
+    inos.sort();
+    assert_eq!(inos, vec![5, 15, 20, 25, 30, 35, 40]);
+    let near = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>() > 0.99;
+    assert!(near(&got[&5], &vector(4, 99)));
+    assert!(near(&got[&15], &vector(15 % TOPICS.len(), 15)));
+    // Another model's vectors are not these.
+    assert!(
+        index
+            .photo_vectors("other", |id| all.get(&id).cloned())
+            .is_empty()
+    );
+}

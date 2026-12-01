@@ -341,6 +341,30 @@ pub async fn search(
     index::hits(&sources, query, &found, &pieces)
 }
 
+/// The stored image vectors from `model` of `opened`'s live photos, by
+/// inode (`Index::photo_vectors`), with the pieces from its cache.
+pub async fn photo_vectors(
+    opened: &Opened,
+    model: &str,
+) -> std::collections::HashMap<u64, Vec<f32>> {
+    use raft5fs_search::generation::Kind;
+    let mut pieces = std::collections::HashMap::new();
+    if let Some(h) = &opened.header {
+        for p in h.pieces_of(Kind::PhotoCluster) {
+            if let Some(b) = opened
+                .cache
+                .get(&piece_key(opened.volume, &h.id, p.id))
+                .await
+            {
+                pieces.insert(p.id, b);
+            }
+        }
+    }
+    opened
+        .index
+        .photo_vectors(model, |id| pieces.get(&id).cloned())
+}
+
 /// What `check_recall` found.
 #[derive(Debug, Default)]
 pub struct RecallCheck {
