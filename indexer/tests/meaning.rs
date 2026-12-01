@@ -63,6 +63,7 @@ fn a_query_finds_a_file_by_meaning_in_another_language() {
         extract: Arc::new(BuiltIn),
         embed: Some(Arc::clone(&embedder) as Arc<dyn Embed>),
         image: None,
+        ocr: None,
     };
     let stats = rt
         .block_on(index_claimed(
@@ -167,6 +168,7 @@ fn photos_are_found_by_what_they_show_with_thumbnails() {
         extract: Arc::new(Native),
         embed: Some(Arc::clone(&text) as Arc<dyn Embed>),
         image: Some(Arc::clone(&clip) as Arc<dyn raft5fs_client::indexer::ImageEmbed>),
+        ocr: None,
     };
     let stats = rt
         .block_on(index_claimed(

@@ -13,6 +13,8 @@ tokio = { workspace = true }
 # The models, on candle: the same code as the web app's, so the vectors
 # agree. Native clients also run the vision side, for photos.
 raft5fs-embed = { workspace = true, features = ["vision"] }
+ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 ureq = "3"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }

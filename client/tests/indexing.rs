@@ -754,6 +754,7 @@ fn tools(embed: &Arc<Fake>) -> Tools {
         embed: Some(Arc::clone(embed) as Arc<dyn Embed>),
 
         image: None,
+        ocr: None,
     }
 }
 
@@ -977,6 +978,7 @@ fn a_file_one_device_could_not_read_is_read_by_one_that_can() {
         embed: None,
 
         image: None,
+        ocr: None,
     };
     let stats = pass_with(&backend, &tester, v, new_id(), PassKind::Full, &reads_pdf).unwrap();
     assert_eq!(stats.indexed, 1);
@@ -1014,6 +1016,7 @@ fn files_read_by_older_readers_are_read_again() {
         embed: None,
 
         image: None,
+        ocr: None,
     };
     pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &old).unwrap();
     // The text file, the track and the photo are read again.
@@ -1065,6 +1068,7 @@ fn thumbnails_are_kept_beside_their_records_and_read_back() {
         embed: None,
 
         image: None,
+        ocr: None,
     };
     let id = new_id();
     pass_with(&backend, &tester, v, id, PassKind::Auto, &tools).unwrap();
@@ -1130,6 +1134,7 @@ fn a_photo_another_device_indexed_gets_its_image_vector_here() {
         extract: Arc::new(BuiltIn),
         embed: None,
         image: Some(Arc::new(FakeImages)),
+        ocr: None,
     };
     let stats = pass_with(&backend, &tester, v, new_id(), PassKind::Full, &tools).unwrap();
     assert_eq!(stats.indexed, 1);
@@ -1174,6 +1179,7 @@ fn a_native_pass_fills_in_what_a_browser_left_out_without_a_walk() {
         extract: Arc::new(BuiltIn),
         embed: Some(Fake::new("fake@1") as Arc<dyn Embed>),
         image: Some(Arc::new(FakeImages)),
+        ocr: None,
     };
     let id = new_id();
     let stats = pass_with(&backend, &tester, v, id, PassKind::Auto, &native).unwrap();
@@ -1202,6 +1208,7 @@ fn a_photo_the_model_cant_decode_is_tried_once() {
         extract: Arc::new(BuiltIn),
         embed: None,
         image: Some(Arc::clone(&blind) as Arc<dyn raft5fs_client::indexer::ImageEmbed>),
+        ocr: None,
     };
     let id = new_id();
     pass_with(&backend, &tester, v, id, PassKind::Auto, &tools).unwrap();
@@ -1279,6 +1286,7 @@ fn thumbs_tools() -> Tools {
         extract: Arc::new(Thumbs),
         embed: None,
         image: None,
+        ocr: None,
     }
 }
 
@@ -1524,6 +1532,7 @@ fn hanging() -> Tools {
         extract: Arc::new(Hangs),
         embed: None,
         image: None,
+        ocr: None,
     }
 }
 
@@ -1675,6 +1684,7 @@ fn passages_from_several_files_are_embedded_together() {
         extract: Arc::new(BuiltIn),
         embed: Some(Arc::clone(&batches) as Arc<dyn Embed>),
         image: None,
+        ocr: None,
     };
     let stats = pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &tools).unwrap();
     assert_eq!((stats.indexed, stats.failed.len()), (20, 0));
@@ -1737,7 +1747,8 @@ fn photos_and_tracks_keep_the_facts_filters_read() {
     pass(&backend, &tester, v, new_id(), PassKind::Auto).unwrap();
     let photo = row_of(&backend, &tester, v, "lisbon.jpg");
     assert_eq!(photo.meta.camera, "Apple iPhone 13");
-    assert_eq!(photo.reader, raft5fs_search::extract::READER);
+    // Read with no OCR: left for a device that reads text in pictures.
+    assert_eq!(photo.reader, raft5fs_client::indexer::PHOTO_BEFORE_OCR);
     let ride = row_of(&backend, &tester, v, "ride.gpx");
     assert_eq!(ride.meta.activity, raft5fs_search::record::Activity::Ride);
 }
@@ -1856,6 +1867,7 @@ fn plain_english_finds_photos_by_where_they_were_taken() {
         extract: Arc::new(WithPlaces(places)),
         embed: None,
         image: None,
+        ocr: None,
     };
     pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &tools).unwrap();
     let index = opened(&backend, &tester, v).unwrap();
@@ -1926,6 +1938,7 @@ fn a_video_is_indexed_from_its_headers_with_its_place_and_length() {
         extract: Arc::new(WithPlaces(places)),
         embed: None,
         image: None,
+        ocr: None,
     };
     pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &tools).unwrap();
     let video = row_of(&backend, &tester, v, "IMG_0001.MOV");
@@ -1959,4 +1972,166 @@ fn a_video_is_indexed_from_its_headers_with_its_place_and_length() {
             .collect();
         assert_eq!(found, want, "{query}: {}", p.filter);
     }
+}
+
+/// An image model for the OCR tests, by the real one's name (compaction
+/// keeps only its vectors): a picture whose bytes say "TEXTY" gets a
+/// vector that looks like text, any other one that doesn't.
+struct TextyImages;
+
+fn axis(i: usize) -> Vec<f32> {
+    let mut v = vec![0.0; raft5fs_search::vector::CLIP_DIMS];
+    v[i] = 1.0;
+    v
+}
+
+impl raft5fs_client::indexer::ImageEmbed for TextyImages {
+    fn model(&self) -> &str {
+        raft5fs_search::vector::CLIP_MODEL
+    }
+
+    fn image<'a>(&'a self, bytes: Vec<u8>) -> Boxed<'a, Result<Option<Vec<f32>>, String>> {
+        let texty = bytes.windows(5).any(|w| w == b"TEXTY");
+        Box::pin(async move { Ok(Some(axis(if texty { 0 } else { 1 }))) })
+    }
+
+    fn query<'a>(&'a self, _: &'a str) -> Boxed<'a, Result<Vec<f32>, String>> {
+        Box::pin(async { Ok(axis(0)) })
+    }
+}
+
+/// OCR for tests: reads "invoice 4711" in every picture it's given, or
+/// fails while `broken`; counts how often it is asked.
+#[derive(Default)]
+struct FakeOcr {
+    asked: std::sync::atomic::AtomicUsize,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl raft5fs_client::indexer::Ocr for FakeOcr {
+    fn looks_like_text(&self, image: &[f32]) -> bool {
+        image.first().is_some_and(|x| *x > 0.5)
+    }
+
+    fn text<'a>(&'a self, _: Vec<u8>) -> Boxed<'a, Result<Option<String>, String>> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let broken = self.broken.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if broken {
+                Err("the OCR models are missing".into())
+            } else {
+                Ok(Some("invoice 4711".into()))
+            }
+        })
+    }
+}
+
+fn ocr_tools(ocr: Option<&Arc<FakeOcr>>) -> Tools {
+    Tools {
+        extract: Arc::new(BuiltIn),
+        embed: None,
+        image: Some(Arc::new(TextyImages)),
+        ocr: ocr.map(|o| Arc::clone(o) as Arc<dyn raft5fs_client::indexer::Ocr>),
+    }
+}
+
+fn asked(ocr: &FakeOcr) -> usize {
+    ocr.asked.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn only_pictures_that_look_like_text_are_read_for_it() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    write(&backend, &tester, v, "receipt.jpg", b"\xFF\xD8\xFF TEXTY");
+    let ocr = Arc::new(FakeOcr::default());
+    let tools = ocr_tools(Some(&ocr));
+    let id = new_id();
+    let stats = pass_with(&backend, &tester, v, id, PassKind::Auto, &tools).unwrap();
+    assert_eq!(asked(&ocr), 1, "only the receipt, not photo.jpg");
+    assert_eq!(stats.pictures_read, 1);
+    assert_eq!(search(&backend, &tester, v, "4711"), ["receipt.jpg"]);
+    let receipt = row_of(&backend, &tester, v, "receipt.jpg");
+    assert_eq!(receipt.reader, raft5fs_search::extract::READER);
+    // Judged and not read: as current as the receipt.
+    let photo = row_of(&backend, &tester, v, "photo.jpg");
+    assert_eq!(photo.reader, raft5fs_search::extract::READER);
+    let stats = pass_with(&backend, &tester, v, id, PassKind::Full, &tools).unwrap();
+    assert_eq!(stats.indexed, 0);
+    assert_eq!(asked(&ocr), 1);
+}
+
+/// Photos indexed by a device without OCR, then by one with it: only the
+/// one whose stored vector looks like text is read again, without a walk.
+fn photos_read_before_ocr(compacted: bool) {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    write(&backend, &tester, v, "receipt.jpg", b"\xFF\xD8\xFF TEXTY");
+    let cache = cache_dir();
+    let id = new_id();
+    let run = |tools: &Tools| {
+        if compacted {
+            compacting(&backend, &tester, v, id, tools, &cache).unwrap()
+        } else {
+            pass_with(&backend, &tester, v, id, PassKind::Auto, tools).unwrap()
+        }
+    };
+    let first = run(&ocr_tools(None));
+    assert!(first.full);
+    assert_eq!(first.compacted, compacted);
+    assert_eq!(
+        row_of(&backend, &tester, v, "receipt.jpg").reader,
+        raft5fs_client::indexer::PHOTO_BEFORE_OCR
+    );
+    let ocr = Arc::new(FakeOcr::default());
+    let stats = run(&ocr_tools(Some(&ocr)));
+    assert!(!stats.full, "no walk was due");
+    assert_eq!(stats.indexed, 1, "the receipt only");
+    assert_eq!(asked(&ocr), 1);
+    assert_eq!(search(&backend, &tester, v, "4711"), ["receipt.jpg"]);
+    let stats = run(&ocr_tools(Some(&ocr)));
+    assert_eq!(stats.indexed, 0);
+    assert_eq!(asked(&ocr), 1);
+}
+
+#[test]
+fn photos_read_before_ocr_are_read_again_only_if_they_look_like_text() {
+    photos_read_before_ocr(false);
+}
+
+#[test]
+fn photos_in_a_generation_are_judged_by_their_stored_vectors() {
+    photos_read_before_ocr(true);
+}
+
+#[test]
+fn ocr_that_fails_leaves_the_pictures_for_a_later_pass() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    write(&backend, &tester, v, "a.jpg", b"\xFF\xD8\xFF TEXTY a");
+    write(&backend, &tester, v, "b.jpg", b"\xFF\xD8\xFF TEXTY b");
+    let ocr = Arc::new(FakeOcr::default());
+    ocr.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+    let tools = ocr_tools(Some(&ocr));
+    let id = new_id();
+    let stats = pass_with(&backend, &tester, v, id, PassKind::Auto, &tools).unwrap();
+    assert!(stats.ocr_failed.is_some());
+    assert_eq!(asked(&ocr), 1, "asked once, then not again");
+    // Both are indexed as photos, and left for OCR.
+    for name in ["a.jpg", "b.jpg"] {
+        assert_eq!(
+            row_of(&backend, &tester, v, name).reader,
+            raft5fs_client::indexer::PHOTO_BEFORE_OCR
+        );
+    }
+    ocr.broken.store(false, std::sync::atomic::Ordering::SeqCst);
+    let stats = pass_with(&backend, &tester, v, id, PassKind::Auto, &tools).unwrap();
+    assert_eq!(stats.indexed, 2);
+    assert_eq!(stats.pictures_read, 2);
+    let mut found = search(&backend, &tester, v, "4711");
+    found.sort();
+    assert_eq!(found, ["a.jpg", "b.jpg"]);
 }

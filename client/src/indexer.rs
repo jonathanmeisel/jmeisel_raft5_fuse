@@ -223,6 +223,26 @@ pub trait ImageEmbed: MaybeSend + MaybeSync {
     fn query<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Vec<f32>, String>>;
 }
 
+/// Reads the text in pictures (OCR): only in those whose image vector
+/// looks like they hold text, a small share of photos.
+pub trait Ocr: MaybeSend + MaybeSync {
+    /// Whether a picture whose image vector is `image` looks like it holds
+    /// text (a screenshot, a receipt, a page).
+    fn looks_like_text(&self, image: &[f32]) -> bool;
+
+    /// The text in picture `bytes`: `Ok(None)` if it has none or can't be
+    /// decoded, `Err` if OCR can't run here (its models).
+    fn text<'a>(&'a self, bytes: Vec<u8>) -> BoxFuture<'a, Result<Option<String>, String>>;
+}
+
+/// What leads a picture's text (OCR) in its record, after what its EXIF
+/// data says.
+pub const PICTURE_TEXT: &str = "Text in the picture:";
+
+/// The reader version of a photo read without OCR: a device that reads
+/// text in pictures reads it again if it looks like it holds text.
+pub const PHOTO_BEFORE_OCR: u32 = 3;
+
 /// How many chunks go to the model at once.
 const EMBED_BATCH: usize = 16;
 
@@ -234,6 +254,8 @@ pub struct Tools {
     pub embed: Option<Arc<dyn Embed>>,
     /// `None` to leave photos' image vectors to another device.
     pub image: Option<Arc<dyn ImageEmbed>>,
+    /// `None` to leave the text in pictures to another device.
+    pub ocr: Option<Arc<dyn Ocr>>,
 }
 
 impl Tools {
@@ -243,6 +265,7 @@ impl Tools {
             extract: Arc::new(BuiltIn),
             embed: None,
             image: None,
+            ocr: None,
         }
     }
 
@@ -300,6 +323,11 @@ pub struct PassStats {
     pub model_failed: bool,
     /// Whether the pass compacted the index (`Pass::compact`).
     pub compacted: bool,
+    /// Pictures whose text it read (OCR).
+    pub pictures_read: usize,
+    /// Why OCR stopped in this pass, if it did: the pass stopped asking,
+    /// and left those pictures for a later pass.
+    pub ocr_failed: Option<String>,
 }
 
 impl PassStats {
@@ -316,6 +344,10 @@ impl PassStats {
         };
         self.model_failed |= other.model_failed;
         self.compacted |= other.compacted;
+        self.pictures_read += other.pictures_read;
+        if self.ocr_failed.is_none() {
+            self.ocr_failed = other.ocr_failed;
+        }
     }
 }
 
@@ -331,6 +363,12 @@ pub fn describe(stats: &PassStats) -> String {
     if stats.compacted {
         line.push_str("; index compacted");
     }
+    if stats.pictures_read > 0 {
+        line.push_str(&format!("; text read in {} pictures", stats.pictures_read));
+    }
+    if let Some(e) = &stats.ocr_failed {
+        line.push_str(&format!("; text in pictures not read here ({e})"));
+    }
     if let Some((path, e)) = stats.failed.first() {
         line.push_str(&format!(
             "; {} could not be read ({path}: {e})",
@@ -338,6 +376,72 @@ pub fn describe(stats: &PassStats) -> String {
         ));
     }
     line
+}
+
+/// The photos in `files` read before OCR whose stored image vectors look
+/// like they hold text: the generation's (its photo cluster pieces, from
+/// `cache`) and the recent records'. Empty if `tools` read no text.
+async fn ocr_due<'e>(
+    tools: &Tools,
+    files: &HashMap<u64, Known>,
+    generation: Option<&raft5fs_search::index::Generation>,
+    recent: impl Iterator<Item = &'e Entry>,
+    volume: u64,
+    cache: &dyn SegmentCache,
+) -> HashSet<u64> {
+    let (Some(ocr), Some(image)) = (&tools.ocr, &tools.image) else {
+        return HashSet::new();
+    };
+    let before = |ino: &u64| {
+        files
+            .get(ino)
+            .is_some_and(|k| k.kind == DocKind::Photo && k.reader == PHOTO_BEFORE_OCR)
+    };
+    if !files.keys().any(before) {
+        return HashSet::new();
+    }
+    let floats =
+        |v: &Vector| -> Vec<f32> { v.values.iter().map(|&x| f32::from(x) * v.scale).collect() };
+    let mut vectors: HashMap<u64, Vec<f32>> = HashMap::new();
+    if let Some(g) = generation
+        && g.header.clip_model == image.model()
+    {
+        use raft5fs_search::generation::Kind as PieceKind;
+        for p in g.header.pieces_of(PieceKind::PhotoCluster) {
+            let Some(bytes) = cache
+                .get(&open::piece_key(volume, &g.header.id, p.id))
+                .await
+            else {
+                continue;
+            };
+            let Ok(entries) = generation::decode_cluster(PieceKind::PhotoCluster, &bytes) else {
+                continue;
+            };
+            for e in entries {
+                if let Some(row) = g.rows().get(e.file as usize)
+                    && !e.vector.values.is_empty()
+                    && before(&row.ino)
+                {
+                    vectors.insert(row.ino, floats(&e.vector));
+                }
+            }
+        }
+    }
+    for e in recent {
+        if let Entry::Record(r) = e
+            && let Some((m, v)) = &r.extra.image
+            && m == image.model()
+            && !v.values.is_empty()
+            && before(&r.ino)
+        {
+            vectors.insert(r.ino, floats(v));
+        }
+    }
+    vectors
+        .into_iter()
+        .filter(|(_, v)| ocr.looks_like_text(v))
+        .map(|(ino, _)| ino)
+        .collect()
 }
 
 /// Whether a pass may follow the log or must walk the whole volume.
@@ -836,6 +940,9 @@ struct Pass<'a> {
     subroots: &'a HashSet<u64>,
     /// The partitions just below this one that a walk found.
     found: Vec<partitions::Child>,
+    /// Photos read before OCR whose stored image vectors look like they
+    /// hold text: read again here, for their text.
+    ocr_due: HashSet<u64>,
 }
 
 impl Pass<'_> {
@@ -1024,7 +1131,7 @@ impl Pass<'_> {
     /// embed has nothing to embed, but one another device couldn't read
     /// (`Unread`) is read here if it can be, and so is one that an older
     /// reader of its format read (`extract::reader_of`).
-    fn embedded_as_now(&self, old: &Known) -> bool {
+    fn embedded_as_now(&self, ino: u64, old: &Known) -> bool {
         let name = old.path.rsplit('/').next().unwrap_or(&old.path);
         if old.kind == DocKind::Unread && self.tools.extract.reads(name) >= old.stamp.size {
             return false;
@@ -1040,8 +1147,15 @@ impl Pass<'_> {
         {
             return false;
         }
+        // A photo read without OCR: read again for its text only if it
+        // looks like it holds some (`ocr_due`), else as it is.
+        let before_ocr = old.kind == DocKind::Photo && old.reader == PHOTO_BEFORE_OCR;
+        if before_ocr && self.ocr_due.contains(&ino) && self.stats.ocr_failed.is_none() {
+            return false;
+        }
         // Read by older readers, which found less in it than these would.
-        if old.reader < extract::reader_of(Format::of(name))
+        if !before_ocr
+            && old.reader < extract::reader_of(Format::of(name))
             && !matches!(Format::of(name), Format::Other)
             && self.tools.extract.reads(name) > 0
         {
@@ -1166,7 +1280,7 @@ impl Pass<'_> {
         }
         if let Some(old) = self.files.get(&ino)
             && old.stamp == stamp
-            && self.embedded_as_now(old)
+            && self.embedded_as_now(ino, old)
         {
             if old.path != path {
                 self.stats.moved += 1;
@@ -1178,6 +1292,9 @@ impl Pass<'_> {
         let extract = &self.tools.extract;
         let most = extract.reads(&name);
         let mut image = None;
+        // The picture's text, read (OCR) if it looks like it holds some;
+        // `None` if it wasn't tried.
+        let mut picture_text: Option<Option<String>> = None;
         let media = matches!(Format::of(&name), Format::Video | Format::Audio);
         let extracted = if media && most > 0 {
             match read_media(self.vault, ino, attr.size, &name).await {
@@ -1198,7 +1315,26 @@ impl Pass<'_> {
                     {
                         let model = embed.model().to_string();
                         match embed.image(bytes.clone()).await {
-                            Ok(Some(v)) => image = Some((model, quantize(&v))),
+                            Ok(Some(v)) => {
+                                if let Some(ocr) = self.tools.ocr.clone()
+                                    && self.stats.ocr_failed.is_none()
+                                    && ocr.looks_like_text(&v)
+                                {
+                                    match ocr.text(bytes.clone()).await {
+                                        Ok(text) => {
+                                            self.stats.pictures_read += 1;
+                                            picture_text = Some(text);
+                                        }
+                                        Err(e) => self.stats.ocr_failed = Some(e),
+                                    }
+                                } else if self.tools.ocr.is_some()
+                                    && self.stats.ocr_failed.is_none()
+                                {
+                                    // Judged: it holds no text to read.
+                                    picture_text = Some(None);
+                                }
+                                image = Some((model, quantize(&v)));
+                            }
                             // A picture this model can't decode (HEIC): an
                             // empty vector says it tried, so it isn't
                             // tried again until the file or model changes.
@@ -1233,12 +1369,17 @@ impl Pass<'_> {
             ..Extra::default()
         };
         let (kind, pieces, mut extra, thumb) = match extracted {
-            Some(ex) => (
-                ex.kind,
-                text::chunks_with_text(&ex.text),
-                ex.extra,
-                ex.thumb,
-            ),
+            Some(mut ex) => {
+                if let Some(Some(t)) = &picture_text {
+                    ex.text = format!("{}\n\n{PICTURE_TEXT}\n{t}", ex.text.trim_end());
+                }
+                (
+                    ex.kind,
+                    text::chunks_with_text(&ex.text),
+                    ex.extra,
+                    ex.thumb,
+                )
+            }
             // A format with text, which this device can't read.
             None if most == 0 && !matches!(Format::of(&name), Format::Other) => {
                 (DocKind::Unread, Vec::new(), nothing, None)
@@ -1247,6 +1388,12 @@ impl Pass<'_> {
         };
         if kind == DocKind::Photo {
             extra.image = image;
+            // Not judged for its text here (no OCR, or OCR failed, or no
+            // image vector to judge by): a device that reads text in
+            // pictures reads it again.
+            if picture_text.is_none() && extra.reader > PHOTO_BEFORE_OCR {
+                extra.reader = PHOTO_BEFORE_OCR;
+            }
         }
         self.author(ino, replaced.as_ref(), &mut extra.meta);
         // Its thumbnail goes in the thumbnails file of the segment that
@@ -1546,6 +1693,15 @@ async fn run_pass(
         .iter()
         .map(|(&ino, k)| (k.path.clone(), ino))
         .collect();
+    let ocr_due = ocr_due(
+        tools,
+        &files,
+        generation.as_deref(),
+        loaded.entries.values(),
+        volume,
+        cache,
+    )
+    .await;
     let mut pass = Pass {
         vault,
         volume,
@@ -1573,6 +1729,7 @@ async fn run_pass(
         alive,
         subroots,
         found: Vec::new(),
+        ocr_due,
     };
     pass.mine.user = vault.remote().username().to_string();
     pass.mine.device = config.device.clone();
@@ -1668,7 +1825,7 @@ async fn run_pass(
             let behind: Vec<(u64, String)> = pass
                 .files
                 .iter()
-                .filter(|(ino, k)| !seen.contains(*ino) && !pass.embedded_as_now(k))
+                .filter(|(ino, k)| !seen.contains(*ino) && !pass.embedded_as_now(**ino, k))
                 .map(|(&ino, k)| (ino, k.path.clone()))
                 .collect();
             for (ino, path) in behind {

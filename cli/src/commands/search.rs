@@ -64,6 +64,11 @@ pub struct IndexArgs {
     /// their stored image vectors. Changes nothing and downloads no photo.
     #[arg(long, conflicts_with_all = ["full", "dry_run", "status", "check_recall", "show"])]
     pub texty_report: bool,
+    /// Don't read the text in pictures (OCR) on this device, for a slow
+    /// machine: another device does. `RAFT5FS_OCR=off` does the same for
+    /// mounts and WebDAV servers.
+    #[arg(long)]
+    pub no_ocr: bool,
 }
 
 #[derive(Args)]
@@ -442,7 +447,10 @@ pub fn index(connect: &ConnectArgs, args: IndexArgs) -> Outcome {
         PassKind::Auto
     };
     let id = new_id();
-    let tools = native_tools();
+    let mut tools = native_tools();
+    if args.no_ocr {
+        tools.ocr = None;
+    }
     for (label, ino) in volumes {
         // Ctrl-C stops the pass and gives up its claim, so other devices
         // needn't wait for it to run out. The next pass finishes the work.

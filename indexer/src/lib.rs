@@ -7,6 +7,7 @@
 pub mod clip;
 pub mod embed;
 pub mod manifest;
+pub mod ocr;
 pub mod texty;
 
 use std::sync::Arc;
@@ -105,12 +106,16 @@ impl Extract for Native {
 }
 
 /// What mounts, WebDAV servers and the CLI index with: `Native`, the text
-/// model, and CLIP for photos (both downloaded on first use).
+/// model, CLIP for photos, and OCR for the pictures that hold text (all
+/// downloaded on first use). Without OCR if `RAFT5FS_OCR=off`.
 pub fn native_tools() -> Tools {
+    let clip = Arc::new(clip::Clip::cached());
     Tools {
         extract: Arc::new(Native),
         embed: Some(Arc::new(embed::Embedder::cached())),
-        image: Some(Arc::new(clip::ImageEmbedder::cached())),
+        image: Some(Arc::new(clip::ImageEmbedder(Arc::clone(&clip)))),
+        ocr: ocr::wanted()
+            .then(|| Arc::new(ocr::Reader::new(clip)) as Arc<dyn raft5fs_client::indexer::Ocr>),
     }
 }
 

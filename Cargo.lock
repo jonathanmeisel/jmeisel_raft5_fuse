@@ -3550,11 +3550,13 @@ name = "raft5fs-indexer"
 version = "0.1.0"
 dependencies = [
  "image",
+ "ocrs",
  "pdf-extract",
  "raft5fs-client",
  "raft5fs-embed",
  "raft5fs-search",
  "raft5fs-testkit",
+ "rten",
  "serde",
  "serde_json",
  "sha2 0.10.9",

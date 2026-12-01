@@ -98,7 +98,8 @@ pub const THUMB_PX: u32 = 256;
 /// - 3: the facts filters read (`Meta`): places by name and code, cameras,
 ///   picture sizes, pages, activities and lengths; and videos' and
 ///   recordings' headers (`media`).
-pub const READER: u32 = 3;
+/// - 4: the text in pictures that hold some (OCR, by native indexers).
+pub const READER: u32 = 4;
 
 /// The reader version at which the reader of `format` last found more in
 /// a file. A file whose record has an older one is read again; one of
@@ -114,11 +115,13 @@ pub fn reader_of(format: Format) -> u32 {
         | Format::OpenDocument
         | Format::Gpx
         | Format::Tcx
-        | Format::Photo
         | Format::Pdf
         | Format::Video
         | Format::Audio
         | Format::Other => 3,
+        // A photo read before OCR is read again only if it looks like it
+        // holds text (the indexer's `PHOTO_BEFORE_OCR`).
+        Format::Photo => 4,
     }
 }
 

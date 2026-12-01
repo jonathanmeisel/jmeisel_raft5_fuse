@@ -14,3 +14,6 @@ Files the browser tests upload:
 - `lisbon.jpg`: the search crate's `lake.jpg` with EXIF data saying it was
   taken in Lisbon in June 2024 on an iPhone; written by raft5fs-search's
   ignored test `write_the_web_apps_photo_fixture`.
+- `receipt.png`: a till receipt from a made-up café, rendered from HTML by
+  Playwright: a picture that holds text, for OCR (raft5fs-indexer's
+  ignored test `the_receipt_fixture_is_picked_and_read`).
