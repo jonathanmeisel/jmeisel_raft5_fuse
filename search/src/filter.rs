@@ -1067,7 +1067,7 @@ pub fn describe(r: &Row) -> Vec<(&'static str, String)> {
     }
     out.push(("Searched by", search.join("; ")));
     let name = r.path.rsplit('/').next().unwrap_or(&r.path);
-    let current = crate::extract::reader_of(crate::extract::Format::of(name));
+    let current = crate::extract::reader_of_name(name);
     out.push((
         "Reader",
         if r.reader == 3 && current == 4 {
@@ -1344,7 +1344,7 @@ mod tests {
             path: "trips/IMG.jpg".into(),
             kind: DocKind::Photo,
             model: String::new(),
-            reader: crate::extract::READER - 1,
+            reader: 3,
             when_ms: 1_718_183_702_000,
             at: Some((387_223, -91_393)),
             distance_m: 0,

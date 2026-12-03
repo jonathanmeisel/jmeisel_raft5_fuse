@@ -14,6 +14,10 @@ pub struct Row {
     pub extensions: &'static [&'static str],
     pub format: Format,
     pub file_type: FileType,
+    /// The reader version (`READER`) from which `format` reads these
+    /// extensions, if later than its reader's own version: files of these
+    /// read before are read again.
+    pub since: u32,
 }
 
 const fn row(extensions: &'static [&'static str], format: Format, file_type: FileType) -> Row {
@@ -21,6 +25,14 @@ const fn row(extensions: &'static [&'static str], format: Format, file_type: Fil
         extensions,
         format,
         file_type,
+        since: 0,
+    }
+}
+
+const fn since(version: u32, r: Row) -> Row {
+    Row {
+        since: version,
+        ..r
     }
 }
 
@@ -34,10 +46,9 @@ pub const FORMATS: &[Row] = &[
         F::Photo,
         T::Photo,
     ),
+    since(5, row(&["gif", "bmp"], F::Photo, T::Photo)),
     row(
-        &[
-            "gif", "bmp", "avif", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf",
-        ],
+        &["avif", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf"],
         F::Other,
         T::Photo,
     ),
@@ -121,7 +132,7 @@ mod tests {
     use super::*;
 
     /// The table gives each extension the format and type that the
-    /// separate lists it replaced gave.
+    /// separate lists it replaced gave, and photos for GIF and BMP.
     #[test]
     fn the_table_keeps_the_old_formats_and_types() {
         let formats: &[(&[&str], Format)] = &[
@@ -134,7 +145,9 @@ mod tests {
             (&["tcx"], F::Tcx),
             (&["pdf"], F::Pdf),
             (
-                &["jpg", "jpeg", "heic", "heif", "png", "webp", "tif", "tiff"],
+                &[
+                    "jpg", "jpeg", "heic", "heif", "png", "webp", "tif", "tiff", "gif", "bmp",
+                ],
                 F::Photo,
             ),
             (

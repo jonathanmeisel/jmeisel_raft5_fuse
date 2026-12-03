@@ -926,22 +926,23 @@ fn a_second_read_fetches_only_new_segments() {
 struct PdfToo;
 
 impl raft5fs_client::indexer::Extract for PdfToo {
-    fn reads(&self, name: &str) -> raft5fs_search::extract::Reads {
-        if name.ends_with(".pdf") {
+    fn reads(&self, format: raft5fs_search::extract::Format) -> raft5fs_search::extract::Reads {
+        if format == raft5fs_search::extract::Format::Pdf {
             raft5fs_search::extract::Reads::Whole(1 << 20)
         } else {
-            BuiltIn.reads(name)
+            BuiltIn.reads(format)
         }
     }
 
     fn extract<'a>(
         &'a self,
         name: &'a str,
+        format: raft5fs_search::extract::Format,
         got: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
         Box::pin(async move {
-            if !name.ends_with(".pdf") {
-                return BuiltIn.extract(name, got).await;
+            if format != raft5fs_search::extract::Format::Pdf {
+                return BuiltIn.extract(name, format, got).await;
             }
             Some(raft5fs_search::extract::Extracted {
                 kind: raft5fs_search::record::DocKind::Text,
@@ -991,10 +992,11 @@ impl raft5fs_client::indexer::Extract for OldReader {
     fn extract<'a>(
         &'a self,
         name: &'a str,
+        format: raft5fs_search::extract::Format,
         got: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
         Box::pin(async move {
-            let mut got = BuiltIn.extract(name, got).await?;
+            let mut got = BuiltIn.extract(name, format, got).await?;
             got.extra.reader = 1;
             Some(got)
         })
@@ -1028,10 +1030,11 @@ impl raft5fs_client::indexer::Extract for Thumbs {
     fn extract<'a>(
         &'a self,
         name: &'a str,
+        format: raft5fs_search::extract::Format,
         got: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
         Box::pin(async move {
-            let mut got = BuiltIn.extract(name, got).await?;
+            let mut got = BuiltIn.extract(name, format, got).await?;
             if got.kind == raft5fs_search::record::DocKind::Photo {
                 got.thumb = Some(format!("thumb of {name}").into_bytes());
             }
@@ -1085,6 +1088,49 @@ fn thumbnails_are_kept_beside_their_records_and_read_back() {
     let stats = pass_with(&backend, &tester, v, id, PassKind::Auto, &tools).unwrap();
     assert_eq!((stats.indexed, stats.moved), (0, 1));
     assert_eq!(thumb_of("shore.jpg"), b"thumb of beach.jpg");
+}
+
+/// A file whose name says nothing (or not what it is) is read as what its
+/// first bytes say; one they say nothing of stays a name, and neither is
+/// read again at the next pass.
+#[test]
+fn files_are_read_as_what_their_first_bytes_say() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    let jpeg = b"\xFF\xD8\xFF\xE0 a picture's bytes";
+    write(&backend, &tester, v, "holiday.dat", jpeg);
+    write(&backend, &tester, v, "IMG_0042", jpeg);
+    write(
+        &backend,
+        &tester,
+        v,
+        "notes.txt",
+        b"\xFF\xD8\xFF is how a JPEG starts",
+    );
+    write(&backend, &tester, v, "bundle.zip", b"PK\x03\x04 an archive");
+    let tools = Tools {
+        extract: Arc::new(Thumbs),
+        embed: None,
+        image: None,
+        ocr: None,
+    };
+    let id = new_id();
+    pass_with(&backend, &tester, v, id, PassKind::Auto, &tools).unwrap();
+    let kind_of = |name: &str, query: &str| {
+        hits(&backend, &tester, v, query, None)
+            .into_iter()
+            .find(|h| h.path == name)
+            .unwrap_or_else(|| panic!("{name} not found"))
+            .kind
+    };
+    use raft5fs_search::record::DocKind;
+    assert_eq!(kind_of("holiday.dat", "holiday"), DocKind::Photo);
+    assert_eq!(kind_of("IMG_0042", "img"), DocKind::Photo);
+    assert_eq!(kind_of("notes.txt", "notes"), DocKind::Text);
+    assert_eq!(kind_of("bundle.zip", "bundle"), DocKind::Opaque);
+    let stats = pass_with(&backend, &tester, v, id, PassKind::Full, &tools).unwrap();
+    assert_eq!(stats.indexed, 0);
 }
 
 /// An image model for tests: every picture gets the same vector.
@@ -1506,6 +1552,7 @@ impl raft5fs_client::indexer::Extract for Hangs {
     fn extract<'a>(
         &'a self,
         _: &'a str,
+        _: raft5fs_search::extract::Format,
         _: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
         Box::pin(std::future::pending())
@@ -1811,13 +1858,10 @@ impl raft5fs_client::indexer::Extract for WithPlaces {
     fn extract<'a>(
         &'a self,
         name: &'a str,
+        format: raft5fs_search::extract::Format,
         got: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
-        Box::pin(async move {
-            raft5fs_search::extract::Format::of(name)
-                .reader()
-                .extract(name, &got, Some(&self.0))
-        })
+        Box::pin(async move { format.reader().extract(name, &got, Some(&self.0)) })
     }
 }
 

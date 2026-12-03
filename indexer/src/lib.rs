@@ -40,8 +40,8 @@ pub fn places() -> &'static Places {
 pub struct Native;
 
 impl Extract for Native {
-    fn reads(&self, name: &str) -> Reads {
-        match Format::of(name) {
+    fn reads(&self, format: Format) -> Reads {
+        match format {
             Format::Pdf => Reads::Whole(PDF_MAX),
             format => format.reader().reads(),
         }
@@ -50,10 +50,10 @@ impl Extract for Native {
     fn extract<'a>(
         &'a self,
         name: &'a str,
+        format: Format,
         got: Input,
     ) -> std::pin::Pin<Box<dyn Future<Output = Option<Extracted>> + Send + 'a>> {
         Box::pin(async move {
-            let format = Format::of(name);
             if format == Format::Pdf {
                 let bytes = got.into_bytes();
                 let (text, pages) = tokio::task::spawn_blocking(move || pdf_pages(&bytes))
@@ -249,23 +249,54 @@ mod tests {
         assert_eq!(thumbnail_and_size(LAKE, 6).1, Some((240, 320)));
     }
 
+    /// GIF and BMP are photos: decoded for a thumbnail and their size.
+    #[test]
+    fn gif_and_bmp_pictures_get_thumbnails() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let lake = image::load_from_memory(LAKE).unwrap();
+        for (name, format) in [
+            ("lake.gif", image::ImageFormat::Gif),
+            ("lake.bmp", image::ImageFormat::Bmp),
+        ] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            lake.write_to(&mut bytes, format).unwrap();
+            let got = rt
+                .block_on(Native.extract(name, Format::of(name), Input::whole(bytes.into_inner())))
+                .unwrap();
+            assert_eq!(got.kind, DocKind::Photo, "{name}");
+            assert!(got.thumb.is_some(), "{name}");
+            assert_eq!(
+                (got.extra.meta.width, got.extra.meta.height),
+                (320, 240),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn other_formats_go_to_their_readers() {
         use raft5fs_client::indexer::BuiltIn;
-        assert_eq!(Native.reads("a.pdf"), Reads::Whole(PDF_MAX));
-        assert_eq!(Native.reads("a.mov"), BuiltIn.reads("a.mov"));
-        assert_eq!(Native.reads("a.jpg"), BuiltIn.reads("a.jpg"));
-        assert_eq!(Native.reads("a.txt"), BuiltIn.reads("a.txt"));
+        assert_eq!(Native.reads(Format::Pdf), Reads::Whole(PDF_MAX));
+        for format in [Format::Video, Format::Photo, Format::Plain] {
+            assert_eq!(Native.reads(format), BuiltIn.reads(format));
+        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let got = rt
-            .block_on(Native.extract("a.txt", Input::whole(b"plain words".to_vec())))
+            .block_on(Native.extract(
+                "a.txt",
+                Format::Plain,
+                Input::whole(b"plain words".to_vec()),
+            ))
             .unwrap();
         assert_eq!(got.text, "plain words");
         let got = rt
-            .block_on(Native.extract("a.pdf", Input::whole(pdf("from a pdf"))))
+            .block_on(Native.extract("a.pdf", Format::Pdf, Input::whole(pdf("from a pdf"))))
             .unwrap();
         assert!(got.text.contains("from a pdf"));
     }

@@ -172,15 +172,20 @@ impl Default for IndexerConfig {
 /// raft5fs-search can't read alone (PDF), and for what it adds (places,
 /// thumbnails).
 pub trait Extract: MaybeSend + MaybeSync {
-    /// How this reads file `name`: by default as its format's reader says
+    /// How this reads files of `format`: by default as its reader says
     /// (`Reader::reads`).
-    fn reads(&self, name: &str) -> Reads {
-        Format::of(name).reader().reads()
+    fn reads(&self, format: Format) -> Reads {
+        format.reader().reads()
     }
 
-    /// The text and facts of file `name`, from the bytes read of it, or
-    /// `None` if it has none this can read.
-    fn extract<'a>(&'a self, name: &'a str, got: Input) -> BoxFuture<'a, Option<Extracted>>;
+    /// The text and facts of file `name`, read as `format`, from the bytes
+    /// read of it; `None` if it has none this can read.
+    fn extract<'a>(
+        &'a self,
+        name: &'a str,
+        format: Format,
+        got: Input,
+    ) -> BoxFuture<'a, Option<Extracted>>;
 }
 
 /// Turns text into vectors whose dot product says how close two texts are
@@ -299,8 +304,13 @@ impl Tools {
 pub struct BuiltIn;
 
 impl Extract for BuiltIn {
-    fn extract<'a>(&'a self, name: &'a str, got: Input) -> BoxFuture<'a, Option<Extracted>> {
-        Box::pin(async move { Format::of(name).reader().extract(name, &got, None) })
+    fn extract<'a>(
+        &'a self,
+        name: &'a str,
+        format: Format,
+        got: Input,
+    ) -> BoxFuture<'a, Option<Extracted>> {
+        Box::pin(async move { format.reader().extract(name, &got, None) })
     }
 }
 
@@ -753,6 +763,51 @@ async fn read_input(
     }
 }
 
+/// The bytes read to tell what a file is when its name doesn't say.
+const SNIFF_HEAD: u64 = 4 << 10;
+
+/// The format of file `ino` (`name`, `size` bytes) and what was read of
+/// it to read it as that (`read_input`).
+///
+/// - A name this reads: the file is read as that, and read again as
+///   another format only if its first bytes say so (`sniff::detect`).
+/// - A name this doesn't read: its first bytes are read to tell.
+async fn read_detected(
+    vault: &Vault,
+    ino: u64,
+    size: u64,
+    name: &str,
+    extract: &dyn Extract,
+) -> Result<(Format, Option<Input>), FsError> {
+    let by_name = Format::of(name);
+    let read = |format: Format| {
+        read_input(
+            vault,
+            ino,
+            size,
+            name,
+            format.reader(),
+            extract.reads(format),
+        )
+    };
+    if by_name == Format::Other {
+        let head = read_range(vault, ino, 0, size.min(SNIFF_HEAD)).await?;
+        let format = extract::sniff::detect(name, &head);
+        if format == Format::Other {
+            return Ok((format, None));
+        }
+        return Ok((format, read(format).await?));
+    }
+    let got = read(by_name).await?;
+    match got
+        .as_ref()
+        .map(|g| extract::sniff::detect(name, g.bytes()))
+    {
+        Some(format) if format != by_name => Ok((format, read(format).await?)),
+        _ => Ok((by_name, got)),
+    }
+}
+
 /// Makes file `name` in `dir` with `bytes` in it.
 async fn write_new(vault: &Vault, dir: u64, name: &str, bytes: &[u8]) -> Result<(), FsError> {
     let ino = vault.create(dir, OsStr::new(name), 0o600).await?.ino;
@@ -1138,7 +1193,13 @@ impl Pass<'_> {
     /// reader of its format read (`extract::reader_of`).
     fn embedded_as_now(&self, ino: u64, old: &Known) -> bool {
         let name = old.path.rsplit('/').next().unwrap_or(&old.path);
-        if old.kind == DocKind::Unread && self.tools.extract.reads(name).takes(old.stamp.size) {
+        if old.kind == DocKind::Unread
+            && self
+                .tools
+                .extract
+                .reads(Format::of(name))
+                .takes(old.stamp.size)
+        {
             return false;
         }
         // A photo with no image vector (another device left it for one that
@@ -1166,10 +1227,11 @@ impl Pass<'_> {
             return false;
         }
         // Read by older readers, which found less in it than these would.
+        // A file whose name says nothing this reads is checked by its
+        // first bytes.
         if !before_ocr
-            && old.reader < extract::reader_of(Format::of(name))
-            && !matches!(Format::of(name), Format::Other)
-            && self.tools.extract.reads(name) != Reads::Nothing
+            && old.reader < extract::reader_of_name(name)
+            && (format == Format::Other || self.tools.extract.reads(format) != Reads::Nothing)
         {
             return false;
         }
@@ -1354,23 +1416,23 @@ impl Pass<'_> {
         }
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         let extract = self.tools.extract.clone();
-        let format = Format::of(&name);
-        let reader = format.reader();
-        let reads = extract.reads(&name);
         let mut image = None;
         // The picture's text, read (OCR) if it looks like it holds some;
         // `None` if it wasn't tried.
         let mut picture_text: Option<Option<String>> = None;
         // Whether a PDF was judged here for whether it is a scan.
         let mut pdf_judged = false;
-        let got = match read_input(self.vault, ino, attr.size, &name, reader, reads).await {
-            Ok(got) => got,
+        let (format, got) = match read_detected(self.vault, ino, attr.size, &name, &*extract).await
+        {
+            Ok(r) => r,
             Err(e) if e.errno == errno::ENOENT => return self.gone(ino).await,
             Err(e) => {
                 self.stats.failed.push((path, e.to_string()));
                 return Ok(());
             }
         };
+        let reader = format.reader();
+        let reads = extract.reads(format);
         let extracted = match got {
             Some(got) => {
                 // The image vector, and the text in it, from the picture
@@ -1422,7 +1484,7 @@ impl Pass<'_> {
                     && self.tools.ocr.is_some()
                     && self.stats.ocr_failed.is_none())
                 .then(|| got.bytes().to_vec());
-                let ex = extract.extract(&name, got).await;
+                let ex = extract.extract(&name, format, got).await;
                 match pdf {
                     Some(pdf) => self.with_scan(pdf, ex, &mut pdf_judged).await,
                     None => ex,
@@ -2241,10 +2303,10 @@ pub async fn survey(
                 .or_default();
             slot.0 += 1;
             slot.1 += attr.size;
-            let reader = Format::of(&name).reader();
-            let reads = extract.reads(&name);
-            let text = match read_input(vault, item.ino, attr.size, &name, reader, reads).await {
-                Ok(Some(got)) => extract.extract(&name, got).await.map(|e| e.text),
+            let text = match read_detected(vault, item.ino, attr.size, &name, extract).await {
+                Ok((format, Some(got))) => {
+                    extract.extract(&name, format, got).await.map(|e| e.text)
+                }
                 _ => None,
             };
             let chunks = text.as_deref().map(text::chunks).unwrap_or_default();

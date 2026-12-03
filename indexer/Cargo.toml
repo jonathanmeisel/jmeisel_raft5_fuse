@@ -10,7 +10,7 @@ raft5fs-search = { workspace = true }
 pdf-extract = "0.9"
 # The pictures of scanned PDFs' pages (`scan`), as pdf-extract reads them.
 lopdf = { version = "0.36", default-features = false }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif", "bmp"] }
 tokio = { workspace = true }
 # The models, on candle: the same code as the web app's, so the vectors
 # agree. Native clients also run the vision side, for photos.

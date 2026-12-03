@@ -6,11 +6,13 @@
 //! - Office Open XML (docx, pptx, xlsx) and OpenDocument (odt, odp, ods);
 //! - GPS tracks and routes (GPX, TCX): their names, descriptions and
 //!   activity, and with a places table, where they go;
-//! - photos (JPEG, HEIC, PNG, WebP, TIFF): when, where and with what they
+//! - photos (JPEG, HEIC, PNG, WebP, TIFF, GIF, BMP): when, where and with what they
 //!   were taken, from their EXIF data.
 //!
 //! PDF is not here: each client reads it with its own library (see
-//! `Format::Pdf`). A file's format comes from its extension only.
+//! `Format::Pdf`). A file's format comes from its extension, or from its
+//! first bytes where the extension says nothing or the wrong thing
+//! (`sniff`).
 
 pub mod formats;
 mod markup;
@@ -18,6 +20,7 @@ pub mod media;
 mod office;
 pub mod photo;
 pub mod reader;
+pub mod sniff;
 pub mod track;
 
 pub use reader::{Input, Reader, Reads};
@@ -36,7 +39,7 @@ pub enum Format {
     OpenDocument,
     Gpx,
     Tcx,
-    /// JPEG, HEIC, PNG, WebP or TIFF: a photo, by its EXIF data.
+    /// JPEG, HEIC, PNG, WebP, TIFF, GIF or BMP: a photo, by its EXIF data.
     Photo,
     /// Read by the client's own PDF library, not by this crate.
     Pdf,
@@ -79,7 +82,9 @@ pub const THUMB_PX: u32 = 256;
 ///   recordings' headers (`media`).
 /// - 4: the text in pictures that hold some, and in scanned PDFs (OCR, by
 ///   native indexers).
-pub const READER: u32 = 4;
+/// - 5: formats found from a file's first bytes (`sniff`), for files
+///   whose names say nothing this reads.
+pub const READER: u32 = 5;
 
 /// The reader version at which the reader of `format` last found more in
 /// a file (`Reader::version`). A file whose record has an older one is
@@ -87,6 +92,13 @@ pub const READER: u32 = 4;
 /// reader doesn't download every file again.
 pub fn reader_of(format: Format) -> u32 {
     format.reader().version()
+}
+
+/// `reader_of` file `name`'s format, or the version from which that
+/// format reads `name`'s extension if later (`formats::Row::since`).
+pub fn reader_of_name(name: &str) -> u32 {
+    let since = formats::row_of(&formats::extension(name)).map_or(0, |r| r.since);
+    reader_of(Format::of(name)).max(since)
 }
 
 /// The text of file `name`, or `None` if this crate does not read its
@@ -145,9 +157,9 @@ mod tests {
     fn no_format_needs_a_newer_reader_than_records_get() {
         for name in [
             "a.txt", "a.html", "a.docx", "a.pptx", "a.xlsx", "a.odt", "a.gpx", "a.tcx", "a.jpg",
-            "a.pdf", "a.mp4", "a.mp3", "a",
+            "a.pdf", "a.mp4", "a.mp3", "a.gif", "a",
         ] {
-            assert!(reader_of(Format::of(name)) <= READER, "{name}");
+            assert!(reader_of_name(name) <= READER, "{name}");
         }
     }
 

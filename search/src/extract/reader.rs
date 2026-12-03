@@ -250,7 +250,8 @@ impl Reader for Track {
     }
 }
 
-/// JPEG, HEIC, PNG, WebP and TIFF: their EXIF data, and the picture.
+/// JPEG, HEIC, PNG, WebP, TIFF, GIF and BMP: their EXIF data, and the
+/// picture.
 struct Photo;
 
 impl Reader for Photo {
@@ -364,8 +365,9 @@ impl Reader for Pdf {
 struct Unread;
 
 impl Reader for Unread {
+    // Checked by their first bytes (`sniff`).
     fn version(&self) -> u32 {
-        3
+        5
     }
 
     fn reads(&self) -> Reads {
