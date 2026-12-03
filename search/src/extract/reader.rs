@@ -177,6 +177,7 @@ impl Format {
                 format: Format::Tcx,
             },
             Format::Photo => &Photo,
+            Format::Raw => &super::raw::Raw,
             Format::Video | Format::Audio => &Media,
             Format::Pdf => &Pdf,
             Format::Other => &Unread,

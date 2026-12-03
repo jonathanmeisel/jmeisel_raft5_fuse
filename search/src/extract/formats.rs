@@ -47,11 +47,15 @@ pub const FORMATS: &[Row] = &[
         T::Photo,
     ),
     since(5, row(&["gif", "bmp"], F::Photo, T::Photo)),
-    row(
-        &["avif", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf"],
-        F::Other,
-        T::Photo,
+    since(
+        5,
+        row(
+            &["arw", "dng", "cr2", "nef", "orf", "rw2", "pef"],
+            F::Raw,
+            T::Photo,
+        ),
     ),
+    row(&["avif", "cr3", "raf"], F::Other, T::Photo),
     // Video and sound.
     row(
         &["mp4", "mov", "m4v", "3gp", "mkv", "webm", "avi", "mts"],
@@ -132,7 +136,7 @@ mod tests {
     use super::*;
 
     /// The table gives each extension the format and type that the
-    /// separate lists it replaced gave, and photos for GIF and BMP.
+    /// separate lists it replaced gave, and photos for GIF, BMP and RAW.
     #[test]
     fn the_table_keeps_the_old_formats_and_types() {
         let formats: &[(&[&str], Format)] = &[
@@ -150,6 +154,7 @@ mod tests {
                 ],
                 F::Photo,
             ),
+            (&["arw", "dng", "cr2", "nef", "orf", "rw2", "pef"], F::Raw),
             (
                 &["mp4", "mov", "m4v", "3gp", "mkv", "webm", "avi", "mts"],
                 F::Video,
@@ -172,7 +177,7 @@ mod tests {
             (
                 &[
                     "jpg", "jpeg", "heic", "heif", "png", "webp", "tif", "tiff", "gif", "bmp",
-                    "avif", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf",
+                    "avif", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef",
                 ],
                 T::Photo,
             ),

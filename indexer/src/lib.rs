@@ -80,8 +80,9 @@ impl Extract for Native {
                 let reader = format.reader();
                 let mut got_ex = reader.extract(&name, &got, Some(places()))?;
                 if let Some(picture) = reader.picture(&got) {
-                    let turned =
-                        raft5fs_search::extract::photo::photo_info(got.bytes()).orientation;
+                    // The picture's own orientation: a RAW file's preview
+                    // carries the file's (`raw`).
+                    let turned = raft5fs_search::extract::photo::photo_info(&picture).orientation;
                     let (thumb, size) = thumbnail_and_size(&picture, turned);
                     got_ex.thumb = thumb;
                     // A picture without EXIF sizes: the decoded size.
@@ -274,6 +275,38 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// A RAW photo's thumbnail comes from the preview inside it, turned as
+    /// the RAW file says.
+    #[test]
+    fn a_raw_photos_thumbnail_comes_from_its_preview() {
+        // A little-endian TIFF: IFD0 with an orientation and a JPEG preview.
+        let mut file = b"II*\0\x08\0\0\0".to_vec();
+        let preview = 100u32;
+        let entries: [(u16, u16, u32); 3] =
+            [(274, 3, 6), (513, 4, preview), (514, 4, LAKE.len() as u32)];
+        file.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for (tag, kind, value) in entries {
+            file.extend_from_slice(&tag.to_le_bytes());
+            file.extend_from_slice(&kind.to_le_bytes());
+            file.extend_from_slice(&1u32.to_le_bytes());
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        file.extend_from_slice(&[0; 4]);
+        file.resize(preview as usize, 0);
+        file.extend_from_slice(LAKE);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let got = rt
+            .block_on(Native.extract("DSC0001.ARW", Format::Raw, Input::whole(file)))
+            .unwrap();
+        assert_eq!(got.kind, DocKind::Photo);
+        assert!(got.text.contains("RAW ARW"), "{}", got.text);
+        let thumb = image::load_from_memory(&got.thumb.unwrap()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (192, 256));
     }
 
     #[test]

@@ -19,6 +19,7 @@ mod markup;
 pub mod media;
 mod office;
 pub mod photo;
+pub mod raw;
 pub mod reader;
 pub mod sniff;
 pub mod track;
@@ -41,6 +42,9 @@ pub enum Format {
     Tcx,
     /// JPEG, HEIC, PNG, WebP, TIFF, GIF or BMP: a photo, by its EXIF data.
     Photo,
+    /// RAW photos built like TIFF files: their EXIF data and the preview
+    /// inside them (`raw`).
+    Raw,
     /// Read by the client's own PDF library, not by this crate.
     Pdf,
     /// Videos and recordings: their headers, read without the rest of

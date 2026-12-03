@@ -1133,6 +1133,61 @@ fn files_are_read_as_what_their_first_bytes_say() {
     assert_eq!(stats.indexed, 0);
 }
 
+/// An image model that keeps the pictures it is given.
+struct SeenImages(std::sync::Mutex<Vec<Vec<u8>>>);
+
+impl raft5fs_client::indexer::ImageEmbed for SeenImages {
+    fn model(&self) -> &str {
+        "fake-clip@1"
+    }
+
+    fn image<'a>(&'a self, bytes: Vec<u8>) -> Boxed<'a, Result<Option<Vec<f32>>, String>> {
+        self.0.lock().unwrap().push(bytes);
+        Box::pin(async { Ok(Some(vec![1.0, 0.0])) })
+    }
+
+    fn query<'a>(&'a self, _: &'a str) -> Boxed<'a, Result<Vec<f32>, String>> {
+        Box::pin(async { Ok(vec![1.0, 0.0]) })
+    }
+}
+
+/// A RAW photo is a photo: its preview, found beyond the bytes first
+/// read, is what the image model sees, not the RAW file.
+#[test]
+fn raw_photos_are_indexed_by_the_preview_inside_them() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    let preview: &[u8] = b"\xFF\xD8\xFF\xDB a preview \xFF\xD9";
+    let at = 300_000u32;
+    let mut file = b"II*\0\x08\0\0\0\x02\0".to_vec();
+    for (tag, value) in [(513u16, at), (514, preview.len() as u32)] {
+        file.extend_from_slice(&tag.to_le_bytes());
+        file.extend_from_slice(&4u16.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&value.to_le_bytes());
+    }
+    file.resize(at as usize, 0);
+    file.extend_from_slice(preview);
+    write(&backend, &tester, v, "DSC00042.ARW", &file);
+    let seen = Arc::new(SeenImages(Default::default()));
+    let tools = Tools {
+        extract: Arc::new(BuiltIn),
+        embed: None,
+        image: Some(seen.clone()),
+        ocr: None,
+    };
+    pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &tools).unwrap();
+    let seen = seen.0.lock().unwrap();
+    assert!(seen.contains(&preview.to_vec()));
+    assert!(!seen.iter().any(|b| b.starts_with(b"II*")));
+    let hit = hits(&backend, &tester, v, "raw", None)
+        .into_iter()
+        .find(|h| h.path == "DSC00042.ARW")
+        .expect("found by \"raw\"");
+    assert_eq!(hit.kind, raft5fs_search::record::DocKind::Photo);
+}
+
 /// An image model for tests: every picture gets the same vector.
 struct FakeImages;
 
