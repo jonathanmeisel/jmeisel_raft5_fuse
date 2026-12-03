@@ -40,28 +40,6 @@ pub enum FileType {
     Other,
 }
 
-const IMAGE: &[&str] = &[
-    "jpg", "jpeg", "heic", "heif", "png", "webp", "tif", "tiff", "gif", "bmp", "avif", "dng",
-    "cr2", "cr3", "nef", "arw", "raf", "orf",
-];
-const VIDEO: &[&str] = &[
-    "mp4", "mov", "m4v", "3gp", "mkv", "webm", "avi", "wmv", "mpg", "mpeg", "mts",
-];
-const AUDIO: &[&str] = &[
-    "mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "aif", "aiff",
-];
-const DOCUMENT: &[&str] = &[
-    "txt", "md", "markdown", "rtf", "doc", "docx", "odt", "html", "htm", "pages", "tex", "epub",
-    "org", "rst",
-];
-const SPREADSHEET: &[&str] = &["xls", "xlsx", "ods", "csv", "tsv", "numbers"];
-const PRESENTATION: &[&str] = &["ppt", "pptx", "odp", "key"];
-const TRACK: &[&str] = &["gpx", "tcx", "fit", "kml"];
-const ARCHIVE: &[&str] = &["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz", "zst"];
-const CODE: &[&str] = &[
-    "rs", "py", "js", "ts", "go", "c", "h", "cc", "cpp", "hpp", "java", "kt", "rb", "sh", "json",
-    "yaml", "yml", "toml", "css", "sql", "swift", "php", "lua", "ipynb",
-];
 /// Words in a screenshot's name, as phones and computers name them.
 const SCREENSHOT_NAMES: &[&str] = &["screenshot", "screen shot", "bildschirmfoto", "captura"];
 
@@ -106,13 +84,10 @@ impl FileType {
     /// The type of a file with these facts.
     pub fn of(f: &Facts<'_>) -> Self {
         let name = f.path.rsplit('/').next().unwrap_or(f.path);
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        let ext = ext.as_str();
-        let image = f.kind == DocKind::Photo || IMAGE.contains(&ext);
-        if image {
+        let ext = crate::extract::formats::extension(name);
+        let by_name =
+            crate::extract::formats::row_of(&ext).map_or(FileType::Other, |r| r.file_type);
+        if f.kind == DocKind::Photo || by_name == FileType::Photo {
             let lower = name.to_lowercase();
             let named = SCREENSHOT_NAMES.iter().any(|w| lower.contains(w));
             // A PNG with nothing a camera writes is most likely a capture.
@@ -123,30 +98,12 @@ impl FileType {
                 FileType::Photo
             };
         }
-        if f.kind == DocKind::Track || TRACK.contains(&ext) {
-            return FileType::Track;
-        }
         match f.kind {
-            DocKind::Video => return FileType::Video,
-            DocKind::Audio => return FileType::Audio,
-            _ => {}
+            DocKind::Track => FileType::Track,
+            DocKind::Video => FileType::Video,
+            DocKind::Audio => FileType::Audio,
+            _ => by_name,
         }
-        let lists: [(&[&str], FileType); 7] = [
-            (VIDEO, FileType::Video),
-            (AUDIO, FileType::Audio),
-            (DOCUMENT, FileType::Document),
-            (SPREADSHEET, FileType::Spreadsheet),
-            (PRESENTATION, FileType::Presentation),
-            (ARCHIVE, FileType::Archive),
-            (CODE, FileType::Code),
-        ];
-        if ext == "pdf" {
-            return FileType::Pdf;
-        }
-        lists
-            .into_iter()
-            .find(|(l, _)| l.contains(&ext))
-            .map_or(FileType::Other, |(_, t)| t)
     }
 }
 

@@ -56,7 +56,7 @@ use raft5fs_proto::os_bytes;
 use raft5fs_proto::types::{Activity, ActivityOp, Attr, FsError, Kind};
 use raft5fs_proto::{clock, errno};
 use raft5fs_search::INDEX_DIR;
-use raft5fs_search::extract::{self, Extracted, Format};
+use raft5fs_search::extract::{self, Extracted, Format, Input, Reads};
 use raft5fs_search::generation;
 use raft5fs_search::manifest::{IndexerId, Manifest, decode_manifest, encode_manifest};
 use raft5fs_search::record::{Chunk, DocKind, Entry, Extra, Meta, Record, Stamp, Thumb, Vector};
@@ -169,20 +169,18 @@ impl Default for IndexerConfig {
 }
 
 /// Reads the text of files. Each client brings its own, for the formats
-/// raft5fs-search can't read alone (PDF).
+/// raft5fs-search can't read alone (PDF), and for what it adds (places,
+/// thumbnails).
 pub trait Extract: MaybeSend + MaybeSync {
-    /// The most bytes of file `name` worth reading, or 0 if this can't read
-    /// its text. A bigger file is indexed by its name only.
-    fn reads(&self, name: &str) -> u64;
-
-    /// The text of file `name`, or `None` if it has none this can read.
-    fn extract<'a>(&'a self, name: &'a str, bytes: Vec<u8>) -> BoxFuture<'a, Option<Extracted>>;
-
-    /// Video or recording `name`, of `size` bytes, from its first bytes
-    /// and its `moov` box (`extract::media`). Without places by default.
-    fn media(&self, name: &str, size: u64, head: &[u8], moov: Option<&[u8]>) -> Option<Extracted> {
-        extract::media::extracted(name, size, head, moov, None)
+    /// How this reads file `name`: by default as its format's reader says
+    /// (`Reader::reads`).
+    fn reads(&self, name: &str) -> Reads {
+        Format::of(name).reader().reads()
     }
+
+    /// The text and facts of file `name`, from the bytes read of it, or
+    /// `None` if it has none this can read.
+    fn extract<'a>(&'a self, name: &'a str, got: Input) -> BoxFuture<'a, Option<Extracted>>;
 }
 
 /// Turns text into vectors whose dot product says how close two texts are
@@ -300,23 +298,9 @@ impl Tools {
 /// The formats raft5fs-search reads by itself.
 pub struct BuiltIn;
 
-/// The most bytes read of a plain text file, and of any other.
-const PLAIN_MAX: u64 = 16 << 20;
-const OTHER_MAX: u64 = 64 << 20;
-
 impl Extract for BuiltIn {
-    fn reads(&self, name: &str) -> u64 {
-        match Format::of(name) {
-            Format::Other | Format::Pdf => 0,
-            // Only their headers.
-            Format::Video | Format::Audio => extract::media::HEAD,
-            Format::Plain | Format::Html => PLAIN_MAX,
-            _ => OTHER_MAX,
-        }
-    }
-
-    fn extract<'a>(&'a self, name: &'a str, bytes: Vec<u8>) -> BoxFuture<'a, Option<Extracted>> {
-        Box::pin(async move { extract::extract(name, &bytes) })
+    fn extract<'a>(&'a self, name: &'a str, got: Input) -> BoxFuture<'a, Option<Extracted>> {
+        Box::pin(async move { Format::of(name).reader().extract(name, &got, None) })
     }
 }
 
@@ -723,54 +707,50 @@ async fn read_all(vault: &Vault, ino: u64) -> Result<Vec<u8>, FsError> {
     Ok(out)
 }
 
-/// The parts of video or recording `name` (`size` bytes) that its facts
-/// are in: its first bytes, and for MP4 and QuickTime its `moov` box's
-/// body, found by reading only the top-level boxes' headers. The media
-/// itself isn't read.
-async fn read_media(
+/// `len` bytes of file `ino` from `at` (fewer at its end).
+async fn read_range(vault: &Vault, ino: u64, at: u64, len: u64) -> Result<Vec<u8>, FsError> {
+    let mut out = Vec::with_capacity(len.min(READ_PIECE) as usize);
+    while (out.len() as u64) < len {
+        let want = (len - out.len() as u64).min(READ_PIECE) as usize;
+        let piece = vault.read(ino, at + out.len() as u64, want).await?;
+        if piece.is_empty() {
+            break;
+        }
+        out.extend_from_slice(&piece);
+    }
+    Ok(out)
+}
+
+/// What `reads` says to read of file `ino` (`name`, `size` bytes): the
+/// whole file, or its head and then the ranges `reader` asks for, in
+/// rounds. `None` if it reads none of it.
+async fn read_input(
     vault: &Vault,
     ino: u64,
     size: u64,
     name: &str,
-) -> Result<(Vec<u8>, Option<Vec<u8>>), FsError> {
-    use extract::media::{HEAD, MOOV_MAX, has_boxes, next_box};
-    let head = vault.read(ino, 0, size.min(HEAD) as usize).await?;
-    if !has_boxes(name) {
-        return Ok((head, None));
-    }
-    let mut at = 0u64;
-    // A file has a few top-level boxes; more is not an MP4.
-    for _ in 0..64 {
-        if at + 8 > size {
-            break;
-        }
-        let header = match head.get(at as usize..) {
-            Some(h) if h.len() >= 16 || at + h.len() as u64 == size => h.to_vec(),
-            _ => vault.read(ino, at, 16).await?,
-        };
-        let Some(b) = next_box(&header, at, size) else {
-            break;
-        };
-        if &b.kind == b"moov" {
-            let len = b.len - b.head;
-            if len > MOOV_MAX {
-                break;
-            }
-            let start = b.offset + b.head;
-            let mut body = Vec::with_capacity(len as usize);
-            while (body.len() as u64) < len {
-                let want = (len - body.len() as u64).min(READ_PIECE) as usize;
-                let piece = vault.read(ino, start + body.len() as u64, want).await?;
-                if piece.is_empty() {
+    reader: &dyn extract::Reader,
+    reads: Reads,
+) -> Result<Option<Input>, FsError> {
+    match reads {
+        Reads::Whole(most) if size <= most => Ok(Some(Input::whole(read_all(vault, ino).await?))),
+        Reads::Nothing | Reads::Whole(_) => Ok(None),
+        Reads::Ranges { head } => {
+            let mut got = Input::of_size(size);
+            got.add(0, read_range(vault, ino, 0, size.min(head)).await?);
+            for _ in 0..extract::reader::MAX_ROUNDS {
+                let want = reader.more(name, &got);
+                if want.is_empty() {
                     break;
                 }
-                body.extend_from_slice(&piece);
+                for (at, len) in want {
+                    let len = len.min(size.saturating_sub(at));
+                    got.add(at, read_range(vault, ino, at, len).await?);
+                }
             }
-            return Ok((head, Some(body)));
+            Ok(Some(got))
         }
-        at = b.offset + b.len;
     }
-    Ok((head, None))
 }
 
 /// Makes file `name` in `dir` with `bytes` in it.
@@ -1158,7 +1138,7 @@ impl Pass<'_> {
     /// reader of its format read (`extract::reader_of`).
     fn embedded_as_now(&self, ino: u64, old: &Known) -> bool {
         let name = old.path.rsplit('/').next().unwrap_or(&old.path);
-        if old.kind == DocKind::Unread && self.tools.extract.reads(name) >= old.stamp.size {
+        if old.kind == DocKind::Unread && self.tools.extract.reads(name).takes(old.stamp.size) {
             return false;
         }
         // A photo with no image vector (another device left it for one that
@@ -1189,7 +1169,7 @@ impl Pass<'_> {
         if !before_ocr
             && old.reader < extract::reader_of(Format::of(name))
             && !matches!(Format::of(name), Format::Other)
-            && self.tools.extract.reads(name) > 0
+            && self.tools.extract.reads(name) != Reads::Nothing
         {
             return false;
         }
@@ -1373,90 +1353,82 @@ impl Pass<'_> {
             return Ok(());
         }
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-        let extract = &self.tools.extract;
-        let most = extract.reads(&name);
+        let extract = self.tools.extract.clone();
+        let format = Format::of(&name);
+        let reader = format.reader();
+        let reads = extract.reads(&name);
         let mut image = None;
         // The picture's text, read (OCR) if it looks like it holds some;
         // `None` if it wasn't tried.
         let mut picture_text: Option<Option<String>> = None;
         // Whether a PDF was judged here for whether it is a scan.
         let mut pdf_judged = false;
-        let media = matches!(Format::of(&name), Format::Video | Format::Audio);
-        let extracted = if media && most > 0 {
-            match read_media(self.vault, ino, attr.size, &name).await {
-                Ok((head, moov)) => extract.media(&name, attr.size, &head, moov.as_deref()),
-                Err(e) if e.errno == errno::ENOENT => return self.gone(ino).await,
-                Err(e) => {
-                    self.stats.failed.push((path, e.to_string()));
-                    return Ok(());
-                }
+        let got = match read_input(self.vault, ino, attr.size, &name, reader, reads).await {
+            Ok(got) => got,
+            Err(e) if e.errno == errno::ENOENT => return self.gone(ino).await,
+            Err(e) => {
+                self.stats.failed.push((path, e.to_string()));
+                return Ok(());
             }
-        } else if most > 0 && attr.size <= most {
-            match read_all(self.vault, ino).await {
-                Ok(bytes) => {
-                    // A photo's image vector, from the same bytes.
-                    if let Some(embed) = self.tools.image.clone()
-                        && Format::of(&name) == Format::Photo
-                        && !self.stats.model_failed
-                    {
-                        let model = embed.model().to_string();
-                        match embed.image(bytes.clone()).await {
-                            Ok(Some(v)) => {
-                                if let Some(ocr) = self.tools.ocr.clone()
-                                    && self.stats.ocr_failed.is_none()
-                                    && ocr.looks_like_text(&v)
-                                {
-                                    match ocr.text(bytes.clone()).await {
-                                        Ok(text) => {
-                                            self.stats.pictures_read += 1;
-                                            picture_text = Some(text);
-                                        }
-                                        Err(e) => self.stats.ocr_failed = Some(e),
+        };
+        let extracted = match got {
+            Some(got) => {
+                // The image vector, and the text in it, from the picture
+                // the file is or holds.
+                if let Some(embed) = self.tools.image.clone()
+                    && !self.stats.model_failed
+                    && let Some(picture) = reader.picture(&got)
+                {
+                    let picture = picture.into_owned();
+                    let model = embed.model().to_string();
+                    match embed.image(picture.clone()).await {
+                        Ok(Some(v)) => {
+                            if let Some(ocr) = self.tools.ocr.clone()
+                                && self.stats.ocr_failed.is_none()
+                                && ocr.looks_like_text(&v)
+                            {
+                                match ocr.text(picture).await {
+                                    Ok(text) => {
+                                        self.stats.pictures_read += 1;
+                                        picture_text = Some(text);
                                     }
-                                } else if self.tools.ocr.is_some()
-                                    && self.stats.ocr_failed.is_none()
-                                {
-                                    // Judged: it holds no text to read.
-                                    picture_text = Some(None);
+                                    Err(e) => self.stats.ocr_failed = Some(e),
                                 }
-                                image = Some((model, quantize(&v)));
+                            } else if self.tools.ocr.is_some() && self.stats.ocr_failed.is_none() {
+                                // Judged: it holds no text to read.
+                                picture_text = Some(None);
                             }
-                            // A picture this model can't decode (HEIC): an
-                            // empty vector says it tried, so it isn't
-                            // tried again until the file or model changes.
-                            Ok(None) => {
-                                image = Some((
-                                    model,
-                                    Vector {
-                                        scale: 0.0,
-                                        values: Vec::new(),
-                                    },
-                                ))
-                            }
-                            Err(e) => {
-                                self.stats.failed.push((path.clone(), e));
-                                self.stats.model_failed = true;
-                            }
+                            image = Some((model, quantize(&v)));
+                        }
+                        // A picture this model can't decode (HEIC): an
+                        // empty vector says it tried, so it isn't tried
+                        // again until the file or model changes.
+                        Ok(None) => {
+                            image = Some((
+                                model,
+                                Vector {
+                                    scale: 0.0,
+                                    values: Vec::new(),
+                                },
+                            ))
+                        }
+                        Err(e) => {
+                            self.stats.failed.push((path.clone(), e));
+                            self.stats.model_failed = true;
                         }
                     }
-                    let pdf = (Format::of(&name) == Format::Pdf
-                        && self.tools.ocr.is_some()
-                        && self.stats.ocr_failed.is_none())
-                    .then(|| bytes.clone());
-                    let got = extract.extract(&name, bytes).await;
-                    match pdf {
-                        Some(pdf) => self.with_scan(pdf, got, &mut pdf_judged).await,
-                        None => got,
-                    }
                 }
-                Err(e) if e.errno == errno::ENOENT => return self.gone(ino).await,
-                Err(e) => {
-                    self.stats.failed.push((path, e.to_string()));
-                    return Ok(());
+                let pdf = (format == Format::Pdf
+                    && self.tools.ocr.is_some()
+                    && self.stats.ocr_failed.is_none())
+                .then(|| got.bytes().to_vec());
+                let ex = extract.extract(&name, got).await;
+                match pdf {
+                    Some(pdf) => self.with_scan(pdf, ex, &mut pdf_judged).await,
+                    None => ex,
                 }
             }
-        } else {
-            None
+            None => None,
         };
         let nothing = Extra {
             reader: extract::READER,
@@ -1475,7 +1447,7 @@ impl Pass<'_> {
                 )
             }
             // A format with text, which this device can't read.
-            None if most == 0 && !matches!(Format::of(&name), Format::Other) => {
+            None if reads == Reads::Nothing && format != Format::Other => {
                 (DocKind::Unread, Vec::new(), nothing, None)
             }
             None => (DocKind::Opaque, Vec::new(), nothing, None),
@@ -1491,7 +1463,7 @@ impl Pass<'_> {
         }
         // A PDF with next to no text, not judged here: a device that reads
         // text in pictures reads it again.
-        if Format::of(&name) == Format::Pdf
+        if format == Format::Pdf
             && !pdf_judged
             && extra.reader > BEFORE_OCR
             && looks_scanned(
@@ -2269,14 +2241,11 @@ pub async fn survey(
                 .or_default();
             slot.0 += 1;
             slot.1 += attr.size;
-            let most = extract.reads(&name);
-            let text = if most > 0 && attr.size <= most {
-                match read_all(vault, item.ino).await {
-                    Ok(bytes) => extract.extract(&name, bytes).await.map(|e| e.text),
-                    Err(_) => None,
-                }
-            } else {
-                None
+            let reader = Format::of(&name).reader();
+            let reads = extract.reads(&name);
+            let text = match read_input(vault, item.ino, attr.size, &name, reader, reads).await {
+                Ok(Some(got)) => extract.extract(&name, got).await.map(|e| e.text),
+                _ => None,
             };
             let chunks = text.as_deref().map(text::chunks).unwrap_or_default();
             s.words += text

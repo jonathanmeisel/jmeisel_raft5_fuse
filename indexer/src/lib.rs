@@ -15,8 +15,8 @@ pub mod texty;
 
 use std::sync::Arc;
 
-use raft5fs_client::indexer::{BuiltIn, Extract, Tools};
-use raft5fs_search::extract::{Extracted, Format};
+use raft5fs_client::indexer::{Extract, Tools};
+use raft5fs_search::extract::{Extracted, Format, Input, Reads};
 use raft5fs_search::geo::Places;
 use raft5fs_search::record::DocKind;
 
@@ -40,70 +40,63 @@ pub fn places() -> &'static Places {
 pub struct Native;
 
 impl Extract for Native {
-    fn reads(&self, name: &str) -> u64 {
+    fn reads(&self, name: &str) -> Reads {
         match Format::of(name) {
-            Format::Pdf => PDF_MAX,
-            _ => BuiltIn.reads(name),
+            Format::Pdf => Reads::Whole(PDF_MAX),
+            format => format.reader().reads(),
         }
-    }
-
-    fn media(&self, name: &str, size: u64, head: &[u8], moov: Option<&[u8]>) -> Option<Extracted> {
-        raft5fs_search::extract::media::extracted(name, size, head, moov, Some(places()))
     }
 
     fn extract<'a>(
         &'a self,
         name: &'a str,
-        bytes: Vec<u8>,
+        got: Input,
     ) -> std::pin::Pin<Box<dyn Future<Output = Option<Extracted>> + Send + 'a>> {
         Box::pin(async move {
-            match Format::of(name) {
-                Format::Pdf => {}
-                Format::Gpx | Format::Tcx => {
-                    let places = places();
-                    return raft5fs_search::extract::extract_with(name, &bytes, Some(places));
-                }
-                Format::Photo => {
-                    let name = name.to_string();
-                    // Decoding a photo takes a while: not on the runtime.
-                    return tokio::task::spawn_blocking(move || {
-                        let mut got =
-                            raft5fs_search::extract::extract_with(&name, &bytes, Some(places()))?;
-                        let turned = raft5fs_search::extract::photo::photo_info(&bytes).orientation;
-                        let (thumb, size) = thumbnail_and_size(&bytes, turned);
-                        got.thumb = thumb;
-                        // A picture without EXIF sizes: the decoded size.
-                        let meta = &mut got.extra.meta;
-                        if meta.width == 0
-                            && let Some((w, h)) = size
-                        {
-                            (meta.width, meta.height) = (w, h);
-                        }
-                        Some(got)
-                    })
+            let format = Format::of(name);
+            if format == Format::Pdf {
+                let bytes = got.into_bytes();
+                let (text, pages) = tokio::task::spawn_blocking(move || pdf_pages(&bytes))
                     .await
                     .ok()
-                    .flatten();
-                }
-                _ => return BuiltIn.extract(name, bytes).await,
-            }
-            let (text, pages) = tokio::task::spawn_blocking(move || pdf_pages(&bytes))
-                .await
-                .ok()
-                .flatten()?;
-            Some(Extracted {
-                kind: DocKind::Text,
-                text,
-                extra: raft5fs_search::record::Extra {
-                    reader: raft5fs_search::extract::READER,
-                    meta: raft5fs_search::record::Meta {
-                        pages,
+                    .flatten()?;
+                return Some(Extracted {
+                    kind: DocKind::Text,
+                    text,
+                    extra: raft5fs_search::record::Extra {
+                        reader: raft5fs_search::extract::READER,
+                        meta: raft5fs_search::record::Meta {
+                            pages,
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                },
-                thumb: None,
+                    thumb: None,
+                });
+            }
+            let name = name.to_string();
+            // Decoding a picture takes a while: not on the runtime.
+            tokio::task::spawn_blocking(move || {
+                let reader = format.reader();
+                let mut got_ex = reader.extract(&name, &got, Some(places()))?;
+                if let Some(picture) = reader.picture(&got) {
+                    let turned =
+                        raft5fs_search::extract::photo::photo_info(got.bytes()).orientation;
+                    let (thumb, size) = thumbnail_and_size(&picture, turned);
+                    got_ex.thumb = thumb;
+                    // A picture without EXIF sizes: the decoded size.
+                    let meta = &mut got_ex.extra.meta;
+                    if meta.width == 0
+                        && let Some((w, h)) = size
+                    {
+                        (meta.width, meta.height) = (w, h);
+                    }
+                }
+                Some(got_ex)
             })
+            .await
+            .ok()
+            .flatten()
         })
     }
 }
@@ -257,8 +250,9 @@ mod tests {
     }
 
     #[test]
-    fn other_formats_go_to_the_built_in_reader() {
-        assert_eq!(Native.reads("a.pdf"), PDF_MAX);
+    fn other_formats_go_to_their_readers() {
+        use raft5fs_client::indexer::BuiltIn;
+        assert_eq!(Native.reads("a.pdf"), Reads::Whole(PDF_MAX));
         assert_eq!(Native.reads("a.mov"), BuiltIn.reads("a.mov"));
         assert_eq!(Native.reads("a.jpg"), BuiltIn.reads("a.jpg"));
         assert_eq!(Native.reads("a.txt"), BuiltIn.reads("a.txt"));
@@ -267,11 +261,11 @@ mod tests {
             .build()
             .unwrap();
         let got = rt
-            .block_on(Native.extract("a.txt", b"plain words".to_vec()))
+            .block_on(Native.extract("a.txt", Input::whole(b"plain words".to_vec())))
             .unwrap();
         assert_eq!(got.text, "plain words");
         let got = rt
-            .block_on(Native.extract("a.pdf", pdf("from a pdf")))
+            .block_on(Native.extract("a.pdf", Input::whole(pdf("from a pdf"))))
             .unwrap();
         assert!(got.text.contains("from a pdf"));
     }

@@ -926,9 +926,9 @@ fn a_second_read_fetches_only_new_segments() {
 struct PdfToo;
 
 impl raft5fs_client::indexer::Extract for PdfToo {
-    fn reads(&self, name: &str) -> u64 {
+    fn reads(&self, name: &str) -> raft5fs_search::extract::Reads {
         if name.ends_with(".pdf") {
-            1 << 20
+            raft5fs_search::extract::Reads::Whole(1 << 20)
         } else {
             BuiltIn.reads(name)
         }
@@ -937,15 +937,15 @@ impl raft5fs_client::indexer::Extract for PdfToo {
     fn extract<'a>(
         &'a self,
         name: &'a str,
-        bytes: Vec<u8>,
+        got: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
         Box::pin(async move {
             if !name.ends_with(".pdf") {
-                return BuiltIn.extract(name, bytes).await;
+                return BuiltIn.extract(name, got).await;
             }
             Some(raft5fs_search::extract::Extracted {
                 kind: raft5fs_search::record::DocKind::Text,
-                text: String::from_utf8(bytes).ok()?,
+                text: String::from_utf8(got.into_bytes()).ok()?,
                 extra: raft5fs_search::record::Extra {
                     reader: raft5fs_search::extract::READER,
                     ..Default::default()
@@ -988,17 +988,13 @@ fn a_file_one_device_could_not_read_is_read_by_one_that_can() {
 struct OldReader;
 
 impl raft5fs_client::indexer::Extract for OldReader {
-    fn reads(&self, name: &str) -> u64 {
-        BuiltIn.reads(name)
-    }
-
     fn extract<'a>(
         &'a self,
         name: &'a str,
-        bytes: Vec<u8>,
+        got: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
         Box::pin(async move {
-            let mut got = BuiltIn.extract(name, bytes).await?;
+            let mut got = BuiltIn.extract(name, got).await?;
             got.extra.reader = 1;
             Some(got)
         })
@@ -1029,17 +1025,13 @@ fn files_read_by_older_readers_are_read_again() {
 struct Thumbs;
 
 impl raft5fs_client::indexer::Extract for Thumbs {
-    fn reads(&self, name: &str) -> u64 {
-        BuiltIn.reads(name)
-    }
-
     fn extract<'a>(
         &'a self,
         name: &'a str,
-        bytes: Vec<u8>,
+        got: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
         Box::pin(async move {
-            let mut got = BuiltIn.extract(name, bytes).await?;
+            let mut got = BuiltIn.extract(name, got).await?;
             if got.kind == raft5fs_search::record::DocKind::Photo {
                 got.thumb = Some(format!("thumb of {name}").into_bytes());
             }
@@ -1511,14 +1503,10 @@ fn an_index_with_a_file_it_cant_read_is_not_compacted() {
 struct Hangs;
 
 impl raft5fs_client::indexer::Extract for Hangs {
-    fn reads(&self, name: &str) -> u64 {
-        BuiltIn.reads(name)
-    }
-
     fn extract<'a>(
         &'a self,
         _: &'a str,
-        _: Vec<u8>,
+        _: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
         Box::pin(std::future::pending())
     }
@@ -1820,26 +1808,16 @@ fn a_filtered_search_returns_only_what_the_filter_keeps() {
 struct WithPlaces(raft5fs_search::geo::Places);
 
 impl raft5fs_client::indexer::Extract for WithPlaces {
-    fn reads(&self, name: &str) -> u64 {
-        BuiltIn.reads(name)
-    }
-
     fn extract<'a>(
         &'a self,
         name: &'a str,
-        bytes: Vec<u8>,
+        got: raft5fs_search::extract::Input,
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
-        Box::pin(async move { raft5fs_search::extract::extract_with(name, &bytes, Some(&self.0)) })
-    }
-
-    fn media(
-        &self,
-        name: &str,
-        size: u64,
-        head: &[u8],
-        moov: Option<&[u8]>,
-    ) -> Option<raft5fs_search::extract::Extracted> {
-        raft5fs_search::extract::media::extracted(name, size, head, moov, Some(&self.0))
+        Box::pin(async move {
+            raft5fs_search::extract::Format::of(name)
+                .reader()
+                .extract(name, &got, Some(&self.0))
+        })
     }
 }
 

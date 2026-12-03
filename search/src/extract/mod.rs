@@ -12,11 +12,15 @@
 //! PDF is not here: each client reads it with its own library (see
 //! `Format::Pdf`). A file's format comes from its extension only.
 
+pub mod formats;
 mod markup;
 pub mod media;
 mod office;
 pub mod photo;
+pub mod reader;
 pub mod track;
+
+pub use reader::{Input, Reader, Reads};
 
 use crate::geo::Places;
 use crate::record::{DocKind, Extra};
@@ -43,35 +47,10 @@ pub enum Format {
     Other,
 }
 
-/// Plain text and source code, as the web app's previews list them.
-const PLAIN: &[&str] = &[
-    "txt", "md", "markdown", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "ini", "conf",
-    "cfg", "env", "sh", "bash", "zsh", "py", "js", "mjs", "ts", "rs", "go", "c", "h", "cc", "cpp",
-    "hpp", "java", "kt", "swift", "rb", "php", "pl", "lua", "sql", "css", "xml", "tex", "srt",
-    "vtt", "eml", "org", "rst",
-];
-
 impl Format {
+    /// The format of file `name`, by its extension (`formats::FORMATS`).
     pub fn of(name: &str) -> Format {
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        match ext.as_str() {
-            "html" | "htm" | "xhtml" => Format::Html,
-            "docx" | "docm" => Format::Docx,
-            "pptx" => Format::Pptx,
-            "xlsx" | "xlsm" => Format::Xlsx,
-            "odt" | "odp" | "ods" => Format::OpenDocument,
-            "gpx" => Format::Gpx,
-            "tcx" => Format::Tcx,
-            "pdf" => Format::Pdf,
-            "jpg" | "jpeg" | "heic" | "heif" | "png" | "webp" | "tif" | "tiff" => Format::Photo,
-            "mp4" | "mov" | "m4v" | "3gp" | "mkv" | "webm" | "avi" | "mts" => Format::Video,
-            "mp3" | "m4a" | "aac" | "flac" | "ogg" | "oga" | "opus" | "wav" => Format::Audio,
-            e if PLAIN.contains(&e) => Format::Plain,
-            _ => Format::Other,
-        }
+        formats::row_of(&formats::extension(name)).map_or(Format::Other, |r| r.format)
     }
 }
 
@@ -103,28 +82,11 @@ pub const THUMB_PX: u32 = 256;
 pub const READER: u32 = 4;
 
 /// The reader version at which the reader of `format` last found more in
-/// a file. A file whose record has an older one is read again; one of
-/// another format is not, so that a change to one reader doesn't
-/// download every file again.
+/// a file (`Reader::version`). A file whose record has an older one is
+/// read again; one of another format is not, so that a change to one
+/// reader doesn't download every file again.
 pub fn reader_of(format: Format) -> u32 {
-    match format {
-        Format::Plain
-        | Format::Html
-        | Format::Docx
-        | Format::Pptx
-        | Format::Xlsx
-        | Format::OpenDocument
-        | Format::Gpx
-        | Format::Tcx
-        | Format::Video
-        | Format::Audio
-        | Format::Other => 3,
-        // A photo read before OCR is read again only if it looks like it
-        // holds text (the indexer's `PHOTO_BEFORE_OCR`).
-        Format::Photo => 4,
-        // A PDF read before OCR, the same if it looks scanned.
-        Format::Pdf => 4,
-    }
+    format.reader().version()
 }
 
 /// The text of file `name`, or `None` if this crate does not read its
@@ -135,34 +97,14 @@ pub fn extract(name: &str, bytes: &[u8]) -> Option<Extracted> {
 
 /// `extract`, with `places` to name where tracks and photos are.
 pub fn extract_with(name: &str, bytes: &[u8], places: Option<&Places>) -> Option<Extracted> {
-    let text = |text: String| {
-        Some(Extracted {
-            kind: DocKind::Text,
-            text,
-            extra: Extra {
-                reader: READER,
-                ..Extra::default()
-            },
-            thumb: None,
-        })
-    };
-    match Format::of(name) {
-        Format::Plain => text(plain(bytes)?),
-        Format::Html => text(markup::html_text(&String::from_utf8_lossy(bytes))),
-        Format::Docx => text(office::docx(bytes)?),
-        Format::Pptx => text(office::pptx(bytes)?),
-        Format::Xlsx => text(office::xlsx(bytes)?),
-        Format::OpenDocument => text(office::open_document(bytes)?),
-        Format::Gpx => Some(track::parse_gpx(bytes)?.extracted(places)),
-        Format::Tcx => Some(track::parse_tcx(bytes)?.extracted(places)),
-        Format::Photo => Some(photo::photo_info(bytes).extracted(places)),
-        Format::Pdf | Format::Video | Format::Audio | Format::Other => None,
-    }
+    Format::of(name)
+        .reader()
+        .extract(name, &Input::whole(bytes.to_vec()), places)
 }
 
 /// Bytes as text: UTF-8 (with a BOM or not) or UTF-16 with a BOM. Bytes
 /// with NULs in them and no UTF-16 BOM are binary, not text.
-fn plain(bytes: &[u8]) -> Option<String> {
+pub(crate) fn plain(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         return Some(utf16(rest, u16::from_le_bytes));
     }
@@ -220,7 +162,7 @@ mod tests {
     #[test]
     fn formats_this_crate_does_not_read_give_none() {
         assert!(extract("a.pdf", b"%PDF-1.7").is_none());
-        assert!(extract("a.mov", b"\x00\x00").is_none());
+        assert!(extract("a.zip", b"PK\x03\x04").is_none());
         assert!(extract("a.docx", b"not a zip").is_none());
     }
 
