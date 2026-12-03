@@ -20,6 +20,7 @@ use std::fmt;
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::extract::Format;
 use crate::generation::Row;
 use crate::record::{Activity, DocKind, Meta, Record, Stamp};
 
@@ -1049,28 +1050,18 @@ pub fn describe(r: &Row) -> Vec<(&'static str, String)> {
     if r.climb_m > 0 {
         out.push(("Climb", format!("{} m", r.climb_m)));
     }
-    let mut search = vec![format!(
-        "{} words in {} chunk{}",
-        r.words,
-        r.chunks,
-        if r.chunks == 1 { "" } else { "s" }
-    )];
-    if !r.model.is_empty() {
-        search.push("by meaning".to_string());
-    }
-    match &r.image {
-        Some((_, true)) => search.push("by what it shows".to_string()),
-        Some((_, false)) => {
-            search.push("not by what it shows (the photo model can't read it)".to_string())
-        }
-        None => {}
-    }
-    out.push(("Searched by", search.join("; ")));
+    out.push(("Searchable by", searchable_by(r).join(", ")));
     let name = r.path.rsplit('/').next().unwrap_or(&r.path);
     let current = crate::extract::reader_of_name(name);
+    // Reader 3 read photos and PDFs without OCR; reader 4 read them with
+    // OCR but kept no flag for it, and is read again only if it looks like
+    // it holds text.
+    let pictures = r.kind == DocKind::Photo || Format::of(name) == Format::Pdf;
     out.push((
         "Reader",
-        if r.reader == 3 && current == 4 {
+        if pictures && r.reader == 4 {
+            "4".to_string()
+        } else if pictures && r.reader == 3 {
             "3 (no text read from its pictures: read again for it if it looks like it \
              holds some, at a device that reads text in pictures)"
                 .to_string()
@@ -1083,6 +1074,52 @@ pub fn describe(r: &Row) -> Vec<(&'static str, String)> {
             r.reader.to_string()
         },
     ));
+    out
+}
+
+/// What file row `r` is found by, for people:
+///
+/// - **Photos:** "metadata" (a date, a place, a camera or a size), "ocr
+///   text" (text read in the picture) and "image contents" (an image
+///   vector).
+/// - **Other files:** "file text" (or "ocr text" for a scanned PDF) and
+///   "metadata".
+/// - **Neither:** "file name only".
+fn searchable_by(r: &Row) -> Vec<&'static str> {
+    let m = &r.meta;
+    let metadata = r.when_ms > 0
+        || !m.places.is_empty()
+        || r.at.is_some()
+        || !m.camera.is_empty()
+        || (m.width > 0 && m.height > 0)
+        || m.pages > 0
+        || m.activity != Activity::Unknown
+        || m.duration_ms > 0
+        || r.distance_m > 0;
+    let mut out = Vec::new();
+    if r.kind == DocKind::Photo {
+        if metadata {
+            out.push("metadata");
+        }
+        if m.picture_text {
+            out.push("ocr text");
+        }
+        if matches!(r.image, Some((_, true))) {
+            out.push("image contents");
+        }
+    } else {
+        if m.picture_text {
+            out.push("ocr text");
+        } else if r.kind == DocKind::Text && r.words > 0 {
+            out.push("file text");
+        }
+        if metadata {
+            out.push("metadata");
+        }
+    }
+    if out.is_empty() {
+        out.push("file name only");
+    }
     out
 }
 
@@ -1375,13 +1412,91 @@ mod tests {
         assert_eq!(lines["Position"], "38.7223, -9.1393");
         assert_eq!(lines["Camera"], "Apple iPhone 13");
         assert_eq!(lines["Pixels"], "3024 × 4032");
-        assert_eq!(lines["Searched by"], "9 words in 1 chunk; by what it shows");
+        assert_eq!(lines["Searchable by"], "metadata, image contents");
         assert!(
             lines["Reader"].contains("read again"),
             "{}",
             lines["Reader"]
         );
         assert!(!lines.contains_key("Pages"), "facts it lacks are left out");
+
+        let with_text = Row {
+            reader: 4,
+            meta: Meta {
+                picture_text: true,
+                ..row.meta.clone()
+            },
+            ..row.clone()
+        };
+        let lines: std::collections::HashMap<&str, String> =
+            describe(&with_text).into_iter().collect();
+        assert_eq!(lines["Searchable by"], "metadata, ocr text, image contents");
+        assert_eq!(lines["Reader"], "4", "read with OCR: not read again");
+    }
+
+    /// Other files are found by their text and their facts; a file with
+    /// neither by its name alone.
+    #[test]
+    fn what_other_files_are_found_by() {
+        let row = |path: &str, kind, words, meta: Meta| Row {
+            ino: 1,
+            at_ms: 0,
+            stamp: Stamp {
+                mtime_ns: 0,
+                size: 1,
+            },
+            path: path.into(),
+            kind,
+            model: String::new(),
+            reader: crate::extract::READER,
+            when_ms: 0,
+            at: None,
+            distance_m: 0,
+            climb_m: 0,
+            thumb: None,
+            image: None,
+            words,
+            chunks: 1,
+            embeddable: true,
+            meta,
+        };
+        let by = |r: Row| {
+            describe(&r)
+                .into_iter()
+                .find(|(k, _)| *k == "Searchable by")
+                .map(|(_, v)| v)
+                .unwrap()
+        };
+        let pages = |n, picture_text| Meta {
+            pages: n,
+            picture_text,
+            ..Meta::default()
+        };
+        assert_eq!(
+            by(row("a.pdf", DocKind::Text, 900, pages(3, false))),
+            "file text, metadata"
+        );
+        assert_eq!(
+            by(row("scan.pdf", DocKind::Text, 400, pages(3, true))),
+            "ocr text, metadata"
+        );
+        assert_eq!(
+            by(row("notes.txt", DocKind::Text, 20, Meta::default())),
+            "file text"
+        );
+        assert_eq!(
+            by(row("a.zip", DocKind::Opaque, 0, Meta::default())),
+            "file name only"
+        );
+        let clip = Meta {
+            duration_ms: 60_000,
+            ..Meta::default()
+        };
+        assert_eq!(by(row("a.mov", DocKind::Video, 3, clip)), "metadata");
+        assert_eq!(
+            by(row("IMG.heic", DocKind::Photo, 0, Meta::default())),
+            "file name only"
+        );
     }
 
     #[test]

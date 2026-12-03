@@ -26,9 +26,10 @@
 //!   again.
 //! - **Text in pictures.** With an `Ocr`, a photo whose image vector looks
 //!   like it holds text, and a PDF with next to no text (a scan), get the
-//!   text read in them. One read without (`BEFORE_OCR`) is read again by a
-//!   device with OCR only if it looks so: a photo by its stored vector, so
-//!   other photos aren't downloaded again.
+//!   text read in them. One read without (`BEFORE_OCR`), or before records
+//!   said whether text was read (`ocr_gated`), is read again by a device
+//!   with OCR only if it looks so: a photo by its stored vector, so other
+//!   photos aren't downloaded again.
 //! - **Resumable.** A pass stores what it has every `SEGMENT_ENTRIES`
 //!   files, or sooner once they reach about `SEGMENT_BYTES`. A pass cut
 //!   short is finished by whoever claims the volume
@@ -259,6 +260,17 @@ pub const PICTURE_TEXT: &str = "Text in the picture:";
 /// (a photo), or has next to none (a PDF: a scan).
 pub const BEFORE_OCR: u32 = 3;
 
+/// The reader version from which a photo's or a PDF's record says whether
+/// text was read in its pictures (`Meta::picture_text`).
+pub const PICTURE_TEXT_FLAG: u32 = 5;
+
+/// Whether a photo or PDF that reader version `reader` read is read again
+/// only if it looks like it holds text in pictures: read without OCR, or
+/// with OCR but before records said whether it found text.
+pub fn ocr_gated(reader: u32) -> bool {
+    (BEFORE_OCR..PICTURE_TEXT_FLAG).contains(&reader)
+}
+
 /// The fewest words a page of a PDF has unless it is a scan.
 pub const SCAN_WORDS_PER_PAGE: u64 = 20;
 
@@ -411,7 +423,7 @@ async fn ocr_due<'e>(
     let before = |ino: &u64| {
         files
             .get(ino)
-            .is_some_and(|k| k.kind == DocKind::Photo && k.reader == BEFORE_OCR)
+            .is_some_and(|k| k.kind == DocKind::Photo && ocr_gated(k.reader))
     };
     if !files.keys().any(before) {
         return HashSet::new();
@@ -1213,12 +1225,12 @@ impl Pass<'_> {
         {
             return false;
         }
-        // A photo or a PDF read without OCR: read again for its text only
-        // if it looks like a photo of text (`ocr_due`) or a scan, else as
-        // it is.
+        // A photo or a PDF read without OCR, or before its record said
+        // whether text was read: read again only if it looks like a photo
+        // of text (`ocr_due`) or a scan, else kept as it is.
         let format = Format::of(name);
         let before_ocr =
-            old.reader == BEFORE_OCR && (old.kind == DocKind::Photo || format == Format::Pdf);
+            ocr_gated(old.reader) && (old.kind == DocKind::Photo || format == Format::Pdf);
         if before_ocr
             && self.tools.ocr.is_some()
             && self.stats.ocr_failed.is_none()
@@ -1381,6 +1393,7 @@ impl Pass<'_> {
                     .trim_start()
                     .to_string();
                 ex.extra.meta.pages = ex.extra.meta.pages.max(pages);
+                ex.extra.meta.picture_text |= !text.trim().is_empty();
                 Some(ex)
             }
             Err(e) => {
@@ -1500,6 +1513,7 @@ impl Pass<'_> {
             Some(mut ex) => {
                 if let Some(Some(t)) = &picture_text {
                     ex.text = format!("{}\n\n{PICTURE_TEXT}\n{t}", ex.text.trim_end());
+                    ex.extra.meta.picture_text = true;
                 }
                 (
                     ex.kind,

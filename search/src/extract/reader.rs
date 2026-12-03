@@ -256,9 +256,9 @@ impl Reader for Track {
 struct Photo;
 
 impl Reader for Photo {
-    // The text in pictures that hold some (OCR).
+    // Records say whether text was read in the picture (OCR).
     fn version(&self) -> u32 {
-        4
+        5
     }
 
     fn reads(&self) -> Reads {
@@ -348,9 +348,9 @@ impl Reader for Media {
 struct Pdf;
 
 impl Reader for Pdf {
-    // The text in scanned pages (OCR).
+    // Records say whether text was read in scanned pages (OCR).
     fn version(&self) -> u32 {
-        4
+        5
     }
 
     fn reads(&self) -> Reads {

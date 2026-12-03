@@ -2170,9 +2170,69 @@ fn photos_read_before_ocr(compacted: bool) {
     assert_eq!(stats.indexed, 1, "the receipt only");
     assert_eq!(asked(&ocr), 1);
     assert_eq!(search(&backend, &tester, v, "4711"), ["receipt.jpg"]);
+    assert!(
+        row_of(&backend, &tester, v, "receipt.jpg")
+            .meta
+            .picture_text
+    );
     let stats = run(&ocr_tools(Some(&ocr)));
     assert_eq!(stats.indexed, 0);
     assert_eq!(asked(&ocr), 1);
+}
+
+/// Reads as the built-in readers do, but says reader 4 read it: a device
+/// with OCR from before records said whether text was found.
+struct AsReader4;
+
+impl raft5fs_client::indexer::Extract for AsReader4 {
+    fn extract<'a>(
+        &'a self,
+        name: &'a str,
+        format: raft5fs_search::extract::Format,
+        got: raft5fs_search::extract::Input,
+    ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
+        Box::pin(async move {
+            let mut ex = BuiltIn.extract(name, format, got).await?;
+            ex.extra.reader = 4;
+            Some(ex)
+        })
+    }
+}
+
+/// Photos read with OCR before records said whether it found text: only
+/// the one that looks like text is read again, not every photo.
+#[test]
+fn photos_read_by_reader_4_are_read_again_only_if_they_look_like_text() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    write(&backend, &tester, v, "receipt.jpg", b"\xFF\xD8\xFF TEXTY");
+    let ocr = Arc::new(FakeOcr::default());
+    let old = Tools {
+        extract: Arc::new(AsReader4),
+        ..ocr_tools(Some(&ocr))
+    };
+    let id = new_id();
+    pass_with(&backend, &tester, v, id, PassKind::Auto, &old).unwrap();
+    for name in ["receipt.jpg", "photo.jpg"] {
+        assert_eq!(row_of(&backend, &tester, v, name).reader, 4, "{name}");
+    }
+    let stats = pass_with(
+        &backend,
+        &tester,
+        v,
+        id,
+        PassKind::Full,
+        &ocr_tools(Some(&ocr)),
+    )
+    .unwrap();
+    assert_eq!(stats.indexed, 1, "the receipt only");
+    let receipt = row_of(&backend, &tester, v, "receipt.jpg");
+    assert_eq!(receipt.reader, raft5fs_search::extract::READER);
+    assert!(receipt.meta.picture_text);
+    let photo = row_of(&backend, &tester, v, "photo.jpg");
+    assert_eq!(photo.reader, 4);
+    assert!(!photo.meta.picture_text);
 }
 
 #[test]
@@ -2249,6 +2309,8 @@ fn a_scanned_pdf_is_read_for_its_text_and_others_are_not() {
     let scan = row_of(&backend, &tester, v, "scan.pdf");
     assert_eq!(scan.reader, raft5fs_search::extract::READER);
     assert_eq!(scan.meta.pages, 2);
+    assert!(scan.meta.picture_text);
+    assert!(!row_of(&backend, &tester, v, "lease.pdf").meta.picture_text);
     let stats = pass_with(&backend, &tester, v, id, PassKind::Full, &tools(Some(&ocr))).unwrap();
     assert_eq!(stats.indexed, 0);
     assert_eq!(asked(&ocr), 1);

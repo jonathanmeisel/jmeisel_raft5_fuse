@@ -87,7 +87,8 @@ pub const THUMB_PX: u32 = 256;
 /// - 4: the text in pictures that hold some, and in scanned PDFs (OCR, by
 ///   native indexers).
 /// - 5: formats found from a file's first bytes (`sniff`), for files
-///   whose names say nothing this reads.
+///   whose names say nothing this reads; GIF, BMP and RAW photos; and
+///   whether text was read in a picture (`Meta::picture_text`).
 pub const READER: u32 = 5;
 
 /// The reader version at which the reader of `format` last found more in

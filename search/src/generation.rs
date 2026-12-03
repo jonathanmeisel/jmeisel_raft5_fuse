@@ -38,10 +38,13 @@ use crate::record::{Activity, DocKind, MAX_PLACES, Meta, Record, Stamp, Thumb, V
 const HEAD_MAGIC: &[u8; 4] = b"r5gh";
 const PIECE_MAGIC: &[u8; 4] = b"r5gp";
 /// The format of the header and of every piece.
+/// - Format 3: `Meta`'s flags (a selfie, text read from pictures) in one
+///   byte where format 2 kept whether it is a selfie.
 /// - Format 2: records pieces have each row's `Meta`, with their strings
 ///   in a list at the start.
 /// - Format 1: rows have no `Meta`; it reads as empty.
-const FORMAT: u8 = 2;
+const FORMAT: u8 = 3;
+const FORMAT_2: u8 = 2;
 const FORMAT_1: u8 = 1;
 /// The most bytes a piece may hold once inflated: a larger one is not ours.
 pub const MAX_PIECE: u64 = 128 << 20;
@@ -273,7 +276,7 @@ pub fn encode_header(h: &Header) -> Vec<u8> {
 
 pub fn decode_header(bytes: &[u8]) -> Result<Header, Error> {
     let mut r = Reader::new(bytes, "a search index generation");
-    if r.array::<4>()? != *HEAD_MAGIC || ![FORMAT, FORMAT_1].contains(&r.u8()?) {
+    if r.array::<4>()? != *HEAD_MAGIC || ![FORMAT, FORMAT_2, FORMAT_1].contains(&r.u8()?) {
         return Err(r.garbled());
     }
     let id = r.array()?;
@@ -358,7 +361,7 @@ fn open_with_format(kind: Kind, bytes: &[u8]) -> Result<(u8, Vec<u8>), Error> {
         return Err(r.garbled());
     }
     let format = r.u8()?;
-    if ![FORMAT, FORMAT_1].contains(&format) || r.u8()? != kind.byte() {
+    if ![FORMAT, FORMAT_2, FORMAT_1].contains(&format) || r.u8()? != kind.byte() {
         return Err(r.garbled());
     }
     let mut body = Vec::new();
@@ -472,7 +475,7 @@ fn put_meta(out: &mut Vec<u8>, m: &Meta, strings: &mut Strings) {
     strings.put(out, &m.camera);
     wire::put_varint(out, m.width.into());
     wire::put_varint(out, m.height.into());
-    wire::put_u8(out, u8::from(m.selfie));
+    wire::put_u8(out, m.flags());
     wire::put_varint(out, m.pages.into());
     wire::put_u8(out, m.activity.byte());
     wire::put_varint(out, m.duration_ms);
@@ -515,22 +518,37 @@ fn get_meta(r: &mut Reader, strings: &[String]) -> Result<Meta, Error> {
             code: opt(r)?,
         });
     }
-    Ok(Meta {
+    let mut meta = Meta {
         places,
         camera: string(r)?,
         width: small(r)?,
         height: small(r)?,
-        selfie: r.u8()? != 0,
+        ..Meta::default()
+    };
+    // Format 2 kept 1 for a selfie here; format 3 keeps flags, which read
+    // the same for that value.
+    let flags = r.u8()?;
+    if flags > 3 {
+        return Err(r.garbled());
+    }
+    meta.set_flags(flags);
+    Ok(Meta {
         pages: small(r)?,
         activity: Activity::from_byte(r.u8()?),
         duration_ms: r.varint()?,
         added_ms: r.varint()?,
         added_by: string(r)?,
         changed_by: string(r)?,
+        ..meta
     })
 }
 
 pub fn encode_rows(rows: &[Row]) -> Vec<u8> {
+    seal(Kind::Records, &rows_body(rows))
+}
+
+/// A records piece's body, before it is sealed.
+fn rows_body(rows: &[Row]) -> Vec<u8> {
     let mut strings = Strings::default();
     let mut b = Vec::new();
     wire::put_varint(&mut b, rows.len() as u64);
@@ -545,7 +563,7 @@ pub fn encode_rows(rows: &[Row]) -> Vec<u8> {
         put_str(&mut out, s);
     }
     out.extend(b);
-    seal(Kind::Records, &out)
+    out
 }
 
 /// A row's fields that format 1 has too.
@@ -594,7 +612,7 @@ pub fn decode_rows(bytes: &[u8]) -> Result<Vec<Row>, Error> {
     let (format, body) = open_with_format(Kind::Records, bytes)?;
     let mut r = Reader::new(&body, "a search index records piece");
     let mut strings = Vec::new();
-    if format >= FORMAT {
+    if format >= FORMAT_2 {
         for _ in 0..r.varint()? {
             strings.push(get_str(&mut r)?);
         }
@@ -636,7 +654,7 @@ pub fn decode_rows(bytes: &[u8]) -> Result<Vec<Row>, Error> {
         let words = small(&mut r)?;
         let chunks = small(&mut r)?;
         let embeddable = r.u8()? != 0;
-        let meta = if format >= FORMAT {
+        let meta = if format >= FORMAT_2 {
             get_meta(&mut r, &strings)?
         } else {
             Meta::default()
@@ -988,6 +1006,7 @@ mod tests {
                 width: 4032,
                 height: 3024,
                 selfie: false,
+                picture_text: false,
                 pages: 0,
                 activity: Activity::Unknown,
                 duration_ms: 0,
@@ -996,6 +1015,20 @@ mod tests {
                 changed_by: "ann".into(),
             },
         }
+    }
+
+    #[test]
+    fn flags_round_trip_and_format_2_pieces_still_read() {
+        let mut rows = vec![row(1), row(2), row(3)];
+        rows[0].meta.selfie = true;
+        rows[1].meta.picture_text = true;
+        rows[2].meta.selfie = true;
+        rows[2].meta.picture_text = true;
+        assert_eq!(decode_rows(&encode_rows(&rows)).unwrap(), rows);
+        // Format 2 kept a selfie byte where format 3 keeps flags.
+        let old_rows = vec![rows[0].clone(), row(2)];
+        let old = seal_as(FORMAT_2, Kind::Records, &rows_body(&old_rows));
+        assert_eq!(decode_rows(&old).unwrap(), old_rows);
     }
 
     #[test]

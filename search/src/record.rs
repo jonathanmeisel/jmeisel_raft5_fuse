@@ -17,11 +17,14 @@ use crate::Error;
 use crate::geo::Place;
 
 /// The format byte at the start of every entry.
+/// - Format 5 keeps `Meta`'s flags (a selfie, text read from pictures) in
+///   one byte where format 4 kept whether it is a selfie.
 /// - Format 4 is format 3 with `Meta`.
 /// - Format 3 has varints, and words by number in the segment's list.
 /// - Format 2 has fixed-width numbers and words in full.
 /// - Format 1 is format 2 without `Extra`: its records read with none.
-const FORMAT: u8 = 4;
+const FORMAT: u8 = 5;
+const FORMAT_4: u8 = 4;
 const FORMAT_3: u8 = 3;
 const FORMAT_2: u8 = 2;
 const FORMAT_1: u8 = 1;
@@ -148,6 +151,9 @@ pub struct Meta {
     pub height: u32,
     /// A photo taken with a phone's front camera.
     pub selfie: bool,
+    /// Text was read from its pictures (OCR): a photo of text, or a
+    /// scanned PDF.
+    pub picture_text: bool,
     /// A document's pages.
     pub pages: u32,
     pub activity: Activity,
@@ -160,6 +166,19 @@ pub struct Meta {
     pub added_by: String,
     /// The account that last made or changed it, from the log.
     pub changed_by: String,
+}
+
+impl Meta {
+    /// Its flags in one byte: 1 a selfie, 2 text read from its pictures.
+    pub fn flags(&self) -> u8 {
+        u8::from(self.selfie) | (u8::from(self.picture_text) << 1)
+    }
+
+    /// Sets the flags from `flags`, as `flags()` gives them.
+    pub fn set_flags(&mut self, flags: u8) {
+        self.selfie = flags & 1 != 0;
+        self.picture_text = flags & 2 != 0;
+    }
 }
 
 /// What a track records.
@@ -408,7 +427,7 @@ fn put_meta(out: &mut Vec<u8>, m: &Meta) {
     wire::put_short_bytes(out, m.camera.as_bytes());
     wire::put_varint(out, m.width.into());
     wire::put_varint(out, m.height.into());
-    wire::put_u8(out, u8::from(m.selfie));
+    wire::put_u8(out, m.flags());
     wire::put_varint(out, m.pages.into());
     wire::put_u8(out, m.activity.byte());
     wire::put_varint(out, m.duration_ms);
@@ -540,8 +559,9 @@ impl Fields<'_, '_> {
         }
     }
 
-    /// `Meta`, which only format 4 has.
-    fn meta(&mut self) -> Result<Meta, Error> {
+    /// `Meta`, which formats 4 and 5 have; with a flags byte if `flags`
+    /// (format 5), else a selfie byte.
+    fn meta(&mut self, flags: bool) -> Result<Meta, Error> {
         let count = self.n32()?;
         if count > MAX_PLACES {
             return Err(self.r.garbled());
@@ -556,12 +576,25 @@ impl Fields<'_, '_> {
                 code: self.place_part()?,
             });
         }
+        let camera = self.string()?;
+        let width = self.n32()?;
+        let height = self.n32()?;
+        let (selfie, picture_text) = if flags {
+            let b = self.r.u8()?;
+            if b > 3 {
+                return Err(self.r.garbled());
+            }
+            (b & 1 != 0, b & 2 != 0)
+        } else {
+            (self.flag()?, false)
+        };
         Ok(Meta {
             places,
-            camera: self.string()?,
-            width: self.n32()?,
-            height: self.n32()?,
-            selfie: self.flag()?,
+            camera,
+            width,
+            height,
+            selfie,
+            picture_text,
             pages: self.n32()?,
             activity: Activity::from_byte(self.r.u8()?),
             duration_ms: self.n64()?,
@@ -580,7 +613,7 @@ pub const MAX_PLACES: u32 = 64;
 pub fn decode_entry(bytes: &[u8], words: &[String]) -> Result<Entry, Error> {
     let mut r = Reader::new(bytes, "a search index entry");
     let format = r.u8()?;
-    if ![FORMAT, FORMAT_3, FORMAT_2, FORMAT_1].contains(&format) {
+    if ![FORMAT, FORMAT_4, FORMAT_3, FORMAT_2, FORMAT_1].contains(&format) {
         return Err(r.garbled());
     }
     let compact = format >= FORMAT_3;
@@ -634,8 +667,8 @@ pub fn decode_entry(bytes: &[u8], words: &[String]) -> Result<Entry, Error> {
                     Extra::default()
                 } else {
                     let mut extra = f.extra()?;
-                    if format >= FORMAT {
-                        extra.meta = f.meta()?;
+                    if format >= FORMAT_4 {
+                        extra.meta = f.meta(format >= FORMAT)?;
                     }
                     extra
                 },
@@ -720,6 +753,7 @@ mod tests {
             width: 8,
             height: 6,
             selfie: true,
+            picture_text: true,
             pages: 2,
             activity: Activity::Ride,
             duration_ms: 9,
@@ -770,13 +804,13 @@ mod tests {
     /// The stored layout of an entry, pinned.
     #[test]
     fn an_entry_keeps_its_bytes() {
-        let golden = "040007e807050907612f622e74787400016d01\
+        let golden = "050007e807050907612f622e74787400016d01\
                       02686902010002013f00000002ff02\
                       020301ffffffff0000000204050101740607\
                       0101633f0000000101\
                       0101064c6973626f6e0001064c6973626f61\
                       0108506f72747567616c0102505409\
-                      46756a6920583130300806010201090a\
+                      46756a6920583130300806030201090a\
                       03616e6e02626f";
         let mut words = Words::default();
         assert_eq!(
@@ -789,7 +823,37 @@ mod tests {
                 &Entry::Gone { ino: 3, at_ms: 4 },
                 &mut Words::default()
             )),
-            "04010304"
+            "05010304"
+        );
+    }
+
+    /// Entries in format 4 still read: a selfie byte where format 5 keeps
+    /// flags.
+    #[test]
+    fn a_format_4_entry_still_reads() {
+        let golden = "040007e807050907612f622e74787400016d01\
+                      02686902010002013f00000002ff02\
+                      020301ffffffff0000000204050101740607\
+                      0101633f0000000101\
+                      0101064c6973626f6e0001064c6973626f61\
+                      0108506f72747567616c0102505409\
+                      46756a6920583130300806010201090a\
+                      03616e6e02626f";
+        let bytes = raft5fs_wire::from_hex(golden).unwrap();
+        let Entry::Record(mut want) = photo_with_meta() else {
+            unreachable!()
+        };
+        want.extra.meta.picture_text = false;
+        assert_eq!(
+            decode_entry(&bytes, &["hi".into()]).unwrap(),
+            Entry::Record(want)
+        );
+        let mut two = bytes.clone();
+        let at = golden.find("0806010201").unwrap() / 2 + 2;
+        two[at] = 2;
+        assert!(
+            decode_entry(&two, &["hi".into()]).is_err(),
+            "format 4 has no flags but the selfie"
         );
     }
 
