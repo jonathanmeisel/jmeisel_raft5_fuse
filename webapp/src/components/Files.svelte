@@ -54,7 +54,15 @@
   onDestroy(() => preview.clear());
   /// The largest file of each kind that the viewer opens whole (decrypted
   /// into memory); bigger ones download, unless they can stream.
-  const MAX_VIEW_BYTES = { image: 50 << 20, text: 50 << 20, video: 500 << 20, audio: 500 << 20, pdf: 500 << 20 };
+  const MAX_VIEW_BYTES = {
+    image: 50 << 20,
+    text: 50 << 20,
+    video: 500 << 20,
+    audio: 500 << 20,
+    pdf: 500 << 20,
+    // A RAW photo shows the preview inside it, read in small ranges.
+    raw: Infinity,
+  };
   /// The kinds that can play or show from a stream (see streams.js).
   const STREAMED = new Set(["video", "audio", "pdf"]);
 
@@ -839,20 +847,30 @@
       return false;
     });
     // Images, text, video, audio and PDFs open in the viewer; anything
-    // else downloads.
+    // else downloads. A name that says none of these (no extension, or one
+    // the app doesn't know) is checked by the file's first bytes.
     api.intercept("open-file", ({ id }) => {
       if (goneAt(id)) {
         openGone(id);
         return false;
       }
       const file = api.getFile(id);
+      const viewable = (kind) =>
+        kind && ((STREAMED.has(kind) && streaming?.available()) || !(file?.size > MAX_VIEW_BYTES[kind]));
       const kind = kindOf(nameOf(id));
-      const streams = STREAMED.has(kind) && streaming?.available();
-      if (kind && (streams || !(file?.size > MAX_VIEW_BYTES[kind]))) {
-        dialog = { kind: "view", path: id };
-      } else {
-        act(() => download(id), []);
+      if (kind) {
+        if (viewable(kind)) dialog = { kind: "view", path: id };
+        else act(() => download(id), []);
+        return false;
       }
+      act(async () => {
+        const found = await fs.fileKind(id).catch(() => null);
+        if (found && viewable(found.kind)) {
+          dialog = { kind: "view", path: id, as: found };
+        } else {
+          await download(id);
+        }
+      }, []);
       return false;
     });
   }
@@ -1168,6 +1186,7 @@
   <Viewer
     {fs}
     path={dialog.path}
+    as={dialog.as}
     streams={streaming}
     onmedia={(on) => (playing = on)}
     ondownload={() => act(() => download(dialog.path), [])}

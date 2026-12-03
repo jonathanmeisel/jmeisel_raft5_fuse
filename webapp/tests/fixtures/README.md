@@ -17,3 +17,6 @@ Files the browser tests upload:
 - `receipt.png`: a till receipt from a made-up café, rendered from HTML by
   Playwright: a picture that holds text, for OCR (raft5fs-indexer's
   ignored test `the_receipt_fixture_is_picked_and_read`).
+- `sample.dng`: a RAW photo built like a DNG, whose preview is the search
+  crate's `lake.jpg` (320 × 240); written by raft5fs-search's ignored test
+  `write_the_web_apps_raw_fixture`.

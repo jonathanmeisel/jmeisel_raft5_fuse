@@ -871,4 +871,38 @@ mod tests {
         let (got, _) = read(b"\xFF\xD8\xFF not raw");
         assert!(Raw.extract("a.dng", &got, None).is_none());
     }
+
+    /// Writes `webapp/tests/fixtures/sample.dng`: a DNG-like file whose
+    /// preview is the search crate's `lake.jpg`, taken by a made-up camera
+    /// in June 2024. Run with `--ignored` to write it again.
+    #[test]
+    #[ignore]
+    fn write_the_web_apps_raw_fixture() {
+        const LAKE: &[u8] = include_bytes!("testdata/lake.jpg");
+        let preview = 1024;
+        let mut w = W::new(true, preview + LAKE.len());
+        w.put(200, b"Example\0");
+        w.put(220, b"Camera One\0");
+        w.put(240, b"2024:06:12 09:15:02\0");
+        w.put(preview, LAKE);
+        w.ifd(
+            8,
+            &[
+                (271, ASCII, 8, 200),
+                (272, ASCII, 11, 220),
+                (274, SHORT, 1, 1),
+                (306, ASCII, 20, 240),
+                (JPEG_OFFSET, LONG, 1, preview as u32),
+                (JPEG_LENGTH, LONG, 1, LAKE.len() as u32),
+            ],
+            0,
+        );
+        let (got, _) = read(&w.b);
+        assert_eq!(Raw.picture(&got).as_deref(), Some(LAKE));
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../webapp/tests/fixtures/sample.dng"
+        );
+        std::fs::write(path, &w.b).unwrap();
+    }
 }

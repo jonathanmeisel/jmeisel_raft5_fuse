@@ -372,6 +372,58 @@ async function readHead(path, max) {
   return bytes;
 }
 
+/// How many bytes `fileKind` reads to tell what a file is.
+const SNIFF_BYTES = 4 << 10;
+
+/// The most a RAW photo's preview may cost to read. Its reader asks for
+/// about 1 MB of a 25 MB file; this stops a damaged file costing more.
+const RAW_READ_MAX = 24 << 20;
+
+/// `len` bytes of open file `handle` from `offset` (fewer at its end).
+async function readRange(s, handle, offset, len) {
+  const parts = [];
+  let got = 0;
+  while (got < len) {
+    const piece = await s.read(handle, offset + got, Math.min(PIECE, len - got));
+    if (piece.length === 0) break;
+    parts.push(piece);
+    got += piece.length;
+  }
+  if (parts.length === 1) return parts[0];
+  const bytes = new Uint8Array(got);
+  let at = 0;
+  for (const part of parts) {
+    bytes.set(part, at);
+    at += part.length;
+  }
+  return bytes;
+}
+
+/// The preview picture inside RAW photo `path` (see raw.rs), or null. Only
+/// the ranges its reader asks for are read.
+async function rawPicture(path) {
+  const s = session();
+  const { size } = await s.stat(path);
+  const reader = new wasm.PictureReader(path.slice(path.lastIndexOf("/") + 1), size);
+  const handle = await s.open(path, false, false);
+  let read = 0;
+  try {
+    for (;;) {
+      const want = reader.wants();
+      if (want.length === 0) break;
+      for (let i = 0; i < want.length; i += 2) {
+        read += want[i + 1];
+        if (read > RAW_READ_MAX) return null;
+        reader.add(want[i], await readRange(s, handle, want[i], want[i + 1]));
+      }
+    }
+    return reader.picture() ?? null;
+  } finally {
+    reader.free();
+    await s.close(handle);
+  }
+}
+
 /// `bytes` as UTF-8 text, or null if it looks like something else: a NUL,
 /// or many bytes that aren't UTF-8. A character cut off at the end is fine.
 function asText(bytes) {
@@ -682,15 +734,19 @@ const methods = {
 
   /// A preview of file `path`, as a small image Blob that fits in
   /// `width` x `height`: the picture shrunk, or the start of the text
-  /// drawn. `kind` is "image" or "text" (see previews.js). Null if it
-  /// doesn't decode.
+  /// drawn. `kind` is "image", "raw" (its preview inside) or "text" (see
+  /// previews.js). Null if it doesn't decode.
   async preview(path, kind, width, height) {
-    const bytes = await readHead(path, kind === "text" ? TEXT_PREVIEW_BYTES : Infinity);
+    const bytes =
+      kind === "raw"
+        ? await rawPicture(path)
+        : await readHead(path, kind === "text" ? TEXT_PREVIEW_BYTES : Infinity);
+    if (!bytes) return null;
     const canvas = new OffscreenCanvas(width, height);
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = PREVIEW_BACKGROUND;
     ctx.fillRect(0, 0, width, height);
-    if (kind === "image") {
+    if (kind !== "text") {
       let bitmap;
       try {
         bitmap = await createImageBitmap(new Blob([bytes]));
@@ -722,6 +778,20 @@ const methods = {
     return canvas.convertToBlob(
       kind === "text" ? { type: "image/png" } : { type: "image/jpeg", quality: 0.85 },
     );
+  },
+
+  /// What file `path` is, from its first bytes: {kind, mime} for a
+  /// picture, video, sound or PDF (wasm `sniff`), else null.
+  async fileKind(path) {
+    return wasm.sniff(await readHead(path, SNIFF_BYTES));
+  },
+
+  /// The preview inside RAW photo `path`, as a Blob of the type its bytes
+  /// say (JPEG, or BMP for a small thumbnail); null if it has none.
+  async rawPicture(path) {
+    const bytes = await rawPicture(path);
+    const found = bytes && wasm.sniff(bytes.subarray(0, 64));
+    return found?.kind === "image" ? new Blob([bytes], { type: found.mime }) : null;
   },
 
   /// The start of text file `path`, up to `max` bytes: {text, truncated},

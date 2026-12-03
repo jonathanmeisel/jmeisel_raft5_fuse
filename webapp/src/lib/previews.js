@@ -7,11 +7,16 @@
 //   of ready previews is reactive, so SVAR renders again when one arrives.
 // - A preview means fetching and decrypting the file (the start of it, for
 //   text), so only files up to MAX_BYTES get one, two at a time, and at
-//   most MAX_KEPT stay cached.
+//   most MAX_KEPT stay cached. A RAW photo's comes from the small preview
+//   inside it, which costs about 1 MB to read, whatever its size.
+// - HEIC pictures are tried: Safari shows them, other browsers don't, but
+//   some phones save JPEGs with that name.
 // - SVG never gets one: it can carry scripts.
 import { SvelteMap } from "svelte/reactivity";
 
-const IMAGE = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "ico"]);
+const IMAGE = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "ico", "heic", "heif"]);
+/// RAW photos built like TIFF files (see raw.rs): shown by their preview.
+const RAW = new Set(["dng", "arw", "cr2", "nef", "orf", "rw2", "pef"]);
 const TEXT = new Set([
   "txt", "md", "markdown", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "ini",
   "conf", "cfg", "env", "sh", "bash", "zsh", "py", "js", "mjs", "ts", "rs", "go",
@@ -27,8 +32,9 @@ const WIDTH = 400;
 const HEIGHT = 500;
 
 /// What the browser can show of other files, by extension, and as what
-/// type. A file's type always comes from here, never from its contents,
-/// so no file can open as a page in the app's origin.
+/// type. A file's type comes from here, or from its first bytes (wasm
+/// `sniff`), which find only pictures, video, sound and PDFs: never a
+/// type a browser runs as a page in the app's origin (`allowed`).
 const MEDIA = {
   mp4: ["video", "video/mp4"],
   m4v: ["video", "video/mp4"],
@@ -55,18 +61,37 @@ const IMAGE_TYPES = {
   bmp: "image/bmp",
   avif: "image/avif",
   ico: "image/x-icon",
+  heic: "image/heic",
+  heif: "image/heif",
 };
+
+/// Every type a file's bytes are ever given here: the ones above, and
+/// those `sniff` finds.
+const ALLOWED = new Set([
+  ...Object.values(IMAGE_TYPES),
+  ...Object.values(MEDIA).map(([, type]) => type),
+  "image/tiff",
+  "audio/mpeg",
+  "audio/flac",
+]);
+
+/// Whether a file's bytes may be given type `mime`: never one a browser
+/// runs (HTML, SVG, XML), whatever said it.
+export function allowed(mime) {
+  return ALLOWED.has(mime);
+}
 
 function extension(name) {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
-/// What the viewer can show of a file: "image", "text", "video", "audio",
-/// "pdf", or null.
+/// What the viewer can show of a file, by its name: "image", "raw" (a RAW
+/// photo's preview), "text", "video", "audio", "pdf", or null.
 export function kindOf(name) {
   const ext = extension(name);
   if (IMAGE.has(ext)) return "image";
+  if (RAW.has(ext)) return "raw";
   if (TEXT.has(ext)) return "text";
   return MEDIA[ext]?.[0] ?? null;
 }
@@ -120,9 +145,10 @@ export function previews(fs) {
   return {
     /// The preview URL of SVAR's `file`, or null for now.
     url(file) {
-      if (file.type !== "file" || !(file.size > 0) || file.size > MAX_BYTES) return null;
+      if (file.type !== "file" || !(file.size > 0)) return null;
       const kind = kindOf(file.name ?? file.id);
-      if (kind !== "image" && kind !== "text") return null;
+      if (kind !== "image" && kind !== "text" && kind !== "raw") return null;
+      if (kind !== "raw" && file.size > MAX_BYTES) return null;
       const key = keyOf(file);
       if (ready.has(key)) return ready.get(key) || null;
       if (!started.has(key)) {

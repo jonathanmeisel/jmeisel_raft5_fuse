@@ -13,6 +13,7 @@
 //!   function (see `store`).
 #![cfg(target_arch = "wasm32")]
 
+mod files;
 mod search;
 mod store;
 
@@ -135,7 +136,7 @@ fn errno_name(code: i32) -> &'static str {
     }
 }
 
-fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsValue> {
+pub(crate) fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsValue> {
     value
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|e| failure("EIO", &e.to_string()))

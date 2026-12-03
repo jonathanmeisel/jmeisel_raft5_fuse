@@ -1420,6 +1420,49 @@ test("shares group into one folder for each student", async ({ browser }) => {
   expect(problems.flat()).toEqual([]);
 });
 
+test("files open as what their bytes say, and RAW photos by their preview", async ({ page }) => {
+  const problems = watch(page);
+  await enrol(page, "rae");
+  await login(page, "rae");
+  await addFolder(page, "camera");
+  await open(page, "camera");
+  const jpeg = fixture("lisbon.jpg");
+  const page_ = "<!DOCTYPE html><html><body><h1>not a picture</h1><script>parent.ran = true</script></body></html>";
+  await page.locator("input[type=file]").setInputFiles([
+    // Some phones save JPEGs with a .heic name.
+    { name: "IMG_0001.heic", mimeType: "image/heic", buffer: jpeg },
+    { name: "IMG_0002", mimeType: "application/octet-stream", buffer: jpeg },
+    { name: "page.jpg", mimeType: "image/jpeg", buffer: Buffer.from(page_) },
+    { name: "DSC_0003.dng", mimeType: "image/x-adobe-dng", buffer: fixture("sample.dng") },
+  ]);
+  await expect(item(page, "DSC_0003.dng")).toBeVisible(SLOW);
+  await expect(page.getByText(/Uploading/)).toHaveCount(0, SLOW);
+  // Cards for picture names that hold pictures: the JPEG named .heic, and
+  // the DNG by its preview. A name that says nothing is checked only when
+  // the file is opened.
+  await expect(page.locator('.fm img[src^="blob:"]')).toHaveCount(2, SLOW);
+  const shown = async (name) => {
+    await item(page, name).dblclick();
+    const img = page.getByRole("dialog").locator('img[src^="blob:"]');
+    await expect(img).toBeVisible(SLOW);
+    await expect.poll(() => img.evaluate((i) => i.naturalWidth), SLOW).toBeGreaterThan(0);
+    const width = await img.evaluate((i) => i.naturalWidth);
+    await page.getByRole("button", { name: "Close" }).click();
+    return width;
+  };
+  expect(await shown("IMG_0001.heic")).toBe(320);
+  expect(await shown("IMG_0002")).toBe(320);
+  expect(await shown("DSC_0003.dng")).toBe(320);
+  // Bytes that aren't a picture never run as a page: the viewer says it
+  // can't show them, and Download stays.
+  await item(page, "page.jpg").dblclick();
+  await expect(page.getByText("This browser can't show this picture.")).toBeVisible(SLOW);
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Download" })).toBeVisible();
+  expect(await page.evaluate(() => window.ran)).toBeUndefined();
+  await page.getByRole("button", { name: "Close" }).click();
+  expect(problems.flat()).toEqual([]);
+});
+
 test("a file's versions come from the snapshots, and can be put back", async ({ page }) => {
   const problems = watch(page);
   await enrol(page, "sam");
@@ -2015,6 +2058,8 @@ test("photos are found by where and when they were taken, and rides by where the
   await expect(details).toContainText("Photo (type:photo)");
   await expect(details).toContainText("Lisbon, Lisbon, Lisboa, Portugal (PT)");
   await expect(details).toContainText("Apple iPhone 13");
+  await expect(details).toContainText("Searchable by");
+  await expect(details).toContainText("metadata, image contents");
   // One "Date": when it was taken. SVAR's own is its last change.
   await expect(details).toContainText("Modified");
   await expect(details.getByText("Date", { exact: true })).toHaveCount(1);
@@ -2042,6 +2087,7 @@ test("photos are found by where and when they were taken, and rides by where the
   expect(shown).toContain("Place: Lisbon, Lisbon, Lisboa, Portugal (PT)");
   expect(shown).toContain("Camera: Apple iPhone 13");
   expect(shown).toContain("Date: 2024-06-12 09:15 UTC");
+  expect(shown).toContain("Searchable by: metadata, image contents");
   // And how a result's score was made.
   const explained = cli("ned", ["search", "--explain", "lisbon"]);
   expect(explained).toMatch(/score \d\.\d{3} = names /);

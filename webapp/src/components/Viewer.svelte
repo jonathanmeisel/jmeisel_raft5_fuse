@@ -1,23 +1,39 @@
 <script>
   // A file opened in the app: an image, a video, audio or a PDF shown by the
-  // browser itself, or text up to MAX_TEXT bytes shown as text. A file's
-  // type comes from its extension only (`mimeOf`), so nothing in it runs as
-  // a page.
+  // browser itself, or text up to MAX_TEXT bytes shown as text.
   //
+  // - A file's type comes from its extension (`mimeOf`), or from its first
+  //   bytes (`as`, or `fileKind` for a picture), and only ever from the
+  //   allowlist (`allowed`): nothing in a file can make it run as a page.
+  // - A picture the browser can't decode (HEIC outside Safari, or bytes
+  //   that aren't a picture) says so, and can still be downloaded.
+  // - A RAW photo shows the preview inside it.
   // - With streaming (`streams`, see streams.js), video, audio and PDFs play
   //   at once from a stream URL, with no size limit, and fall back to the
   //   whole file if the browser can't play the stream.
   // - Otherwise the whole file is decrypted into memory first (a blob: URL).
   import { onDestroy } from "svelte";
   import Dialog from "./Dialog.svelte";
-  import { kindOf, mimeOf } from "../lib/previews.js";
+  import { allowed, kindOf, mimeOf } from "../lib/previews.js";
 
-  let { fs, path, streams = null, ondownload, onversions = null, onclose, onmedia = () => {} } = $props();
+  let {
+    fs,
+    path,
+    as = null,
+    streams = null,
+    ondownload,
+    onversions = null,
+    onclose,
+    onmedia = () => {},
+  } = $props();
   const MAX_TEXT = 1 << 20;
   const name = path.slice(path.lastIndexOf("/") + 1);
+  // What the file holds, by its first bytes if they were read, else by its
+  // name.
   // svelte-ignore state_referenced_locally
-  const kind = kindOf(name);
-  const type = mimeOf(name);
+  let kind = $state(as?.kind ?? kindOf(name));
+  // svelte-ignore state_referenced_locally
+  let type = as && allowed(as.mime) ? as.mime : mimeOf(name);
 
   let url = $state("");
   let text = $state(null);
@@ -33,7 +49,25 @@
 
   async function load() {
     try {
-      if (kind === "text") {
+      if (!kind) {
+        // A name that says nothing the app shows (from History, say).
+        const found = await fs.fileKind(path).catch(() => null);
+        if (!found || !allowed(found.mime)) {
+          error = "The browser can't show this file. Download it to open it.";
+          return;
+        }
+        kind = found.kind;
+        type = found.mime;
+      } else if (kind === "image" && !as) {
+        // A JPEG named .heic shows as the JPEG it is.
+        const found = await fs.fileKind(path).catch(() => null);
+        if (found?.kind === "image" && allowed(found.mime)) type = found.mime;
+      }
+      if (kind === "raw") {
+        const blob = await fs.rawPicture(path);
+        if (blob && allowed(blob.type)) url = URL.createObjectURL(blob);
+        else error = "This RAW photo has no preview the browser can show.";
+      } else if (kind === "text") {
         text = await fs.readText(path, MAX_TEXT);
         if (text === null) error = "This file isn't text.";
       } else if (kind !== "image" && streams?.available()) {
@@ -85,8 +119,8 @@
   {:else if text}
     <pre>{text.text}</pre>
     {#if text.truncated}<p class="note">Only the first megabyte is shown; download it for the rest.</p>{/if}
-  {:else if url && kind === "image"}
-    <img src={url} alt={name} />
+  {:else if url && (kind === "image" || kind === "raw")}
+    <img src={url} alt={name} onerror={() => (error = "This browser can't show this picture.")} />
   {:else if url && kind === "video"}
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
