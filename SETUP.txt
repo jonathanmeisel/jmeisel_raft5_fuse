@@ -1215,13 +1215,36 @@ What is indexed: plain text and source code, HTML, Word, PowerPoint and
 Excel files (docx, pptx, xlsx), OpenDocument files, PDF, chat exports,
 GPS tracks and routes (GPX, TCX: their names, activity, month, distance,
 climb, and the towns, states and countries they go through), and photos
-(JPEG, HEIC, PNG, WebP, TIFF: when, where and with what camera they were
-taken, from their EXIF data), and videos and recordings (MP4, QuickTime,
-M4A, MP3, FLAC, WAV: when, where and how long, from their headers only,
-so a video isn't downloaded to index it; Ogg, Matroska and AVI by their
-kind only). Every other file is found by its name only. So "bike routes
-in vermont" finds rides through Vermont, and "Lisbon 2024" finds the
-photos taken there then.
+(JPEG, HEIC, PNG, WebP, TIFF, GIF, BMP: when, where and with what camera
+they were taken, from their EXIF data), and videos and recordings (MP4,
+QuickTime, M4A, MP3, FLAC, WAV: when, where and how long, from their
+headers only, so a video isn't downloaded to index it; Ogg, Matroska and
+AVI by their kind only). Every other file is found by its name only. So
+"bike routes in vermont" finds rides through Vermont, and "Lisbon 2024"
+finds the photos taken there then.
+
+RAW photos built like TIFF files (Sony ARW, DNG from cameras and phones,
+Canon CR2, Nikon NEF, Olympus ORF, Panasonic RW2, Pentax PEF) are photos
+too: their EXIF data, and the preview picture the camera keeps inside,
+for the thumbnail and what the photo shows. Only the parts that hold
+these are read, about 1 MB of a 25 MB file. Some files keep no preview
+(some phones' DNGs, Olympus ORF): those are found by their EXIF data
+only. Canon CR3 and Fujifilm RAF are found by name only, and a RAW photo
+and the JPEG the camera saved with it are two results.
+
+A file whose name says nothing (no extension, or one not listed here),
+or the wrong thing (some phones save JPEGs named .heic), is read as what
+its first bytes say, if they say a picture, a video, a recording or a
+PDF. A file named as text is always read as text. The web app opens
+files the same way, and it shows a picture's type from these lists
+only: no file can open as a web page in it. A picture the browser can't
+show (HEIC outside Safari) says so, and still downloads.
+
+Each file's details (the web app's details pane, raft5fs index --show)
+say what it can be found by: "Searchable by" metadata (a date, a place,
+a camera, a size), ocr text (text read in its pictures) or image
+contents (what a photo shows) for a photo, and file text and metadata
+for other files; or by its file name only.
 
 Filters. A search can also keep only some files, for certain: "photos
 from guatemala last summer" keeps photos taken in Guatemala in June to
@@ -1324,7 +1347,9 @@ PDF, the picture on each of its first 30 pages is read (JPEG, gray, colour
 or black-and-white; old fax-style scans are left out). After an update,
 a device's next pass reads the photos indexed before that look like they
 hold text, judged by their stored image vectors, so no other photo is
-downloaded again, and the PDFs with next to no text. raft5fs index
+downloaded again, and the PDFs with next to no text. (Photos and PDFs
+read for text by a version before "Searchable by" are read again the
+same way, so that their details can say "ocr text".) raft5fs index
 --texty-report lists the photos it would read, and changes nothing. To
 leave it to other devices (a slow machine), give raft5fs index --no-ocr,
 or set RAFT5FS_OCR=off for a mount or a WebDAV server.
@@ -1442,4 +1467,11 @@ updated native device reads each file once more, for the facts filters
 need (and embeds it again; a big photo volume takes some hours, in the
 background), and later passes are as before. Until a file is read
 again, filters by place, camera, size, length or who skip it.
+
+Upgrading to the version with RAW photos and "Searchable by". Its index
+files are in a newer format, so again update every native client and
+the web app together. Nothing needs deleting. A native device's next
+pass reads again: GIF, BMP and RAW photos; files with no known
+extension, by their first bytes; and, with text in pictures on, only the
+photos that look like they hold text and the scanned PDFs.
 

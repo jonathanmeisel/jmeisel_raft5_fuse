@@ -21,9 +21,14 @@ client. The UI is [SVAR File Manager](https://svar.dev/svelte/filemanager/)
   `#link=<…>` opens a public link. Logging out clears it.
 - `src/lib/previews.js`: thumbnails for images and text files (up to
   20 MB), which the Worker decrypts and draws. Showing a folder fetches
-  its images to make them. It also says what the viewer can open, and as
-  what type: always from the extension, never the file's contents. SVG is
-  never shown, because it can carry scripts.
+  its images to make them. A RAW photo's (DNG, ARW, CR2, NEF, ORF, RW2,
+  PEF) is the preview inside it, which the Worker reads in small ranges
+  (the wasm `PictureReader`), whatever the file's size. It also says what
+  the viewer can open, and as what type: from the extension, or for a
+  file whose extension says nothing, from its first bytes (the wasm
+  `sniff`, which knows only pictures, video, sound and PDFs). Every type
+  comes from one allowlist (`allowed`), so no file opens as a page. SVG
+  is never shown, because it can carry scripts.
 - `src/lib/sharedIcons.js`: shared folders show SVAR's folder with a
   white person (shared with someone) or chain link (a public link) on it,
   in the card and list views. The Worker learns which folders are shared
@@ -37,7 +42,9 @@ client. The UI is [SVAR File Manager](https://svar.dev/svelte/filemanager/)
   and SVAR's own toolbar is hidden. On a phone, a button beside it opens
   the folder tree.
 - `src/components/Viewer.svelte`: double-clicking an image, text, a video,
-  audio or a PDF opens it here; "Open in new tab" too.
+  audio or a PDF opens it here; "Open in new tab" too. A picture named
+  for one type and holding another (a JPEG named .heic) shows as what it
+  holds; one the browser can't decode says so, with Download.
 - `public/sw.js` and `src/lib/streams.js`: a service worker that streams
   video, audio, PDFs and downloads a byte range at a time (playback and
   seeking start at once; downloads go straight to disk). It holds no keys:
