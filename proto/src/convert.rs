@@ -283,6 +283,7 @@ impl From<DirItem> for pb::DirItem {
             kind: pb::Kind::from(d.kind).into(),
             name: os_bytes::into_bytes(d.name),
             sealed_name: d.sealed_name,
+            attr: d.attr.map(Into::into),
         }
     }
 }
@@ -294,6 +295,7 @@ impl From<pb::DirItem> for DirItem {
             kind: kind(d.kind),
             name: os_bytes::into_name(d.name),
             sealed_name: d.sealed_name,
+            attr: d.attr.map(Into::into),
         }
     }
 }
@@ -1443,8 +1445,23 @@ mod tests {
             kind: Kind::File,
             name: name.clone(),
             sealed_name: vec![1, 2],
+            attr: None,
         };
         assert_eq!(DirItem::from(pb::DirItem::from(item)).name, name);
+    }
+
+    #[test]
+    fn a_listed_entry_keeps_its_attributes_or_their_absence() {
+        for attr in [Some(attr()), None] {
+            let item = DirItem {
+                ino: 7,
+                kind: Kind::File,
+                name: "tag".into(),
+                sealed_name: vec![3],
+                attr,
+            };
+            assert_eq!(DirItem::from(pb::DirItem::from(item.clone())), item);
+        }
     }
 
     #[test]

@@ -96,12 +96,14 @@ impl FsCore {
                 kind: Kind::Directory,
                 name: OsString::from("."),
                 sealed_name: Vec::new(),
+                attr: Some(entry.attr),
             },
             DirItem {
                 ino: entry.parent,
                 kind: Kind::Directory,
                 name: OsString::from(".."),
                 sealed_name: Vec::new(),
+                attr: None,
             },
         ];
 
@@ -125,15 +127,16 @@ impl FsCore {
         let children: Vec<u64> = dirents.iter().map(|(_, bytes)| dirent_ino(bytes)).collect();
         let attr_keys: Vec<Vec<u8>> = children.iter().map(|&child| attr_key(child)).collect();
         let entries = view.read_many(&attr_keys).await?;
+        // The attributes are read anyway, for each entry's kind, so the
+        // listing carries them: a client then needs no lookup per entry.
         for (((key, bytes), child_ino), entry) in dirents.iter().zip(children).zip(entries) {
-            let kind = live(child_ino, entry.value)
-                .map(|e| e.attr.kind)
-                .unwrap_or(Kind::File);
+            let attr = live(child_ino, entry.value).map(|e| e.attr);
             items.push(DirItem {
                 ino: child_ino,
-                kind,
+                kind: attr.as_ref().map_or(Kind::File, |a| a.kind),
                 name: OsStr::from_bytes(&key[prefix.len()..]).to_os_string(),
                 sealed_name: dirent_sealed_name(bytes).to_vec(),
+                attr,
             });
         }
         Ok(items)

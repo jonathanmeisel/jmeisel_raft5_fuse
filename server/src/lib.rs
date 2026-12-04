@@ -123,6 +123,8 @@ pub struct FsService {
     timing_header: bool,
     /// Without them, an invitation that a user issues is only a code.
     invites: Option<InviteSettings>,
+    /// The protocol version this server says it speaks (`speaking`).
+    protocol: u32,
 }
 
 impl FsService {
@@ -159,7 +161,17 @@ impl FsService {
             logins: LoginThrottle::default(),
             timing_header: false,
             invites: None,
+            protocol: raft5fs_proto::PROTOCOL,
         }
+    }
+
+    /// Acts as a server of protocol version `protocol`: says so at hello,
+    /// and leaves out what came later. Only for tests of clients against
+    /// older servers.
+    #[doc(hidden)]
+    pub fn speaking(mut self, protocol: u32) -> Self {
+        self.protocol = protocol;
+        self
     }
 
     /// Makes the invitations that users issue whole: with the servers'
@@ -410,7 +422,7 @@ impl Fs for FsService {
             chunk_size,
             batch_bytes: batch_bytes(chunk_size),
             grid: self.core.object_grid().map(Into::into),
-            protocol: raft5fs_proto::PROTOCOL,
+            protocol: self.protocol,
         }))
     }
 
@@ -555,12 +567,15 @@ impl Fs for FsService {
         r: Request<InodeRequest>,
     ) -> Result<Response<ReadDirResponse>, Status> {
         let (caller, r) = self.caller(r).await?;
-        Ok(Response::new(
-            self.core
-                .readdir(&caller, r.ino, at(&r.snapshot))
-                .await
-                .into(),
-        ))
+        let mut listed = self.core.readdir(&caller, r.ino, at(&r.snapshot)).await;
+        if self.protocol < raft5fs_proto::since::DIR_ATTRS
+            && let Ok(items) = &mut listed
+        {
+            for item in items {
+                item.attr = None;
+            }
+        }
+        Ok(Response::new(listed.into()))
     }
 
     async fn set_attr(&self, r: Request<SetAttrRequest>) -> Result<Response<AttrResponse>, Status> {

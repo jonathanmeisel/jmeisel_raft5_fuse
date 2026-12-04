@@ -281,6 +281,7 @@ impl SnapshotTree {
                 kind: Kind::Directory,
                 name,
                 sealed_name: Vec::new(),
+                attr: None,
             });
         }
         Ok(())
@@ -329,6 +330,7 @@ impl SnapshotTree {
             kind,
             name: name.into(),
             sealed_name: Vec::new(),
+            attr: None,
         };
         match self.target(ino)? {
             Target::List => {

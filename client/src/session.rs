@@ -973,6 +973,7 @@ impl Session {
                 kind: Kind::Directory,
                 name: n.into(),
                 sealed_name: Vec::new(),
+                attr: None,
             });
             return Ok(dots
                 .into_iter()
@@ -981,6 +982,7 @@ impl Session {
                     kind: Kind::Directory,
                     name,
                     sealed_name: Vec::new(),
+                    attr: None,
                 }))
                 .collect());
         }

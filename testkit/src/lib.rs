@@ -359,6 +359,9 @@ const SERVER_TOKEN_KEY_ENV: &str = "RAFT5FS_TEST_SERVER_TOKEN_KEY";
 const SERVER_OBJECTS_ENV: &str = "RAFT5FS_TEST_SERVER_OBJECTS";
 /// Set for a server that leaves every object with no pointer to the sweeps.
 const SERVER_NO_PROMPT_DELETE_ENV: &str = "RAFT5FS_TEST_SERVER_NO_PROMPT_DELETE";
+/// The protocol version a server acts as, for one that acts older than it
+/// is (`FsService::speaking`).
+const SERVER_PROTOCOL_ENV: &str = "RAFT5FS_TEST_SERVER_PROTOCOL";
 
 /// Where a server keeps objects, and whether it deletes an object as soon
 /// as nothing points to it (see `ObjectSettings::prompt_delete`).
@@ -377,6 +380,17 @@ impl TestServer {
     /// With `objects`, a fake object store, it keeps hybrid files' blocks
     /// there.
     pub fn start(cluster_address: &str, chunk_size: u64, objects: Option<&ServerObjects>) -> Self {
+        Self::start_speaking(cluster_address, chunk_size, objects, None)
+    }
+
+    /// Like `start`, but with `protocol`, the server acts as one of that
+    /// protocol version: to test clients against older servers.
+    pub fn start_speaking(
+        cluster_address: &str,
+        chunk_size: u64,
+        objects: Option<&ServerObjects>,
+        protocol: Option<u32>,
+    ) -> Self {
         for _ in 0..20 {
             if let Some(server) = Self::try_start(
                 cluster_address,
@@ -384,6 +398,7 @@ impl TestServer {
                 objects,
                 free_local_addr(),
                 TOKEN_KEY,
+                protocol,
             ) {
                 return server;
             }
@@ -399,10 +414,14 @@ impl TestServer {
         objects: Option<&ServerObjects>,
         listen: SocketAddr,
         token_key: &str,
+        protocol: Option<u32>,
     ) -> Option<Self> {
         let exe = std::env::current_exe().expect("the test binary's own path");
         {
             let mut command = std::process::Command::new(&exe);
+            if let Some(protocol) = protocol {
+                command.env(SERVER_PROTOCOL_ENV, protocol.to_string());
+            }
             if let Some(objects) = objects {
                 command.env(SERVER_OBJECTS_ENV, &objects.endpoint);
                 if !objects.prompt_delete {
@@ -476,6 +495,9 @@ pub fn serve_if_requested() {
     let listen: SocketAddr = std::env::var(SERVER_LISTEN_ENV).unwrap().parse().unwrap();
     let token_key = std::env::var(SERVER_TOKEN_KEY_ENV).unwrap();
     let objects = std::env::var(SERVER_OBJECTS_ENV).ok();
+    let protocol: Option<u32> = std::env::var(SERVER_PROTOCOL_ENV)
+        .ok()
+        .map(|p| p.parse().unwrap());
     let prompt_delete = std::env::var(SERVER_NO_PROMPT_DELETE_ENV).is_err();
 
     // Exit with the test that started this process, even if the test never
@@ -521,7 +543,11 @@ pub fn serve_if_requested() {
         // Usage counts as on a real server; tests measure when they want
         // (`MeasureUsage`).
         tokio::spawn(Arc::clone(&core).run_tallies());
-        let fs = FsService::new(core, signer, Duration::ZERO)
+        let mut fs = FsService::new(core, signer, Duration::ZERO);
+        if let Some(protocol) = protocol {
+            fs = fs.speaking(protocol);
+        }
+        let fs = fs
             .with_timing_header(true)
             .with_invites(Some(InviteSettings {
                 servers: vec![format!("https://{listen}")],
@@ -662,6 +688,24 @@ impl Backend {
     /// them.
     pub fn replace_servers(&mut self, chunk_size: u64) -> Vec<TestServer> {
         let servers = start_servers(&self.cluster, chunk_size, self.server_objects().as_ref());
+        std::mem::replace(&mut self.servers, servers)
+    }
+
+    /// Replaces the servers with ones that act as protocol version
+    /// `protocol` (`FsService::speaking`), to test clients against older
+    /// servers. Returns the old servers, as `replace_servers` does.
+    pub fn replace_servers_speaking(&mut self, protocol: u32) -> Vec<TestServer> {
+        let objects = self.server_objects();
+        let servers = (0..SERVERS)
+            .map(|_| {
+                TestServer::start_speaking(
+                    &self.cluster.client_address,
+                    self.chunk_size,
+                    objects.as_ref(),
+                    Some(protocol),
+                )
+            })
+            .collect();
         std::mem::replace(&mut self.servers, servers)
     }
 
@@ -819,6 +863,7 @@ impl Backend {
                     objects.as_ref(),
                     listen,
                     token_key,
+                    None,
                 ) {
                     break s;
                 }

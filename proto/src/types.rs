@@ -148,6 +148,11 @@ pub struct DirItem {
     /// The real name, sealed under the directory's key. Empty for `.`
     /// and `..`.
     pub sealed_name: Vec<u8>,
+    /// The entry's attributes, as `getattr` gives them, so a listing needs
+    /// no lookup per entry. `None` from a server older than
+    /// `since::DIR_ATTRS`, for `..`, and for an entry deleted while it was
+    /// listed.
+    pub attr: Option<Attr>,
 }
 
 impl DirItem {

@@ -531,6 +531,9 @@ message DirItem {
   bytes name = 3;
   // The real name, sealed. Empty for `.` and `..`.
   bytes sealed_name = 4;
+  // The entry's attributes, as GetAttr gives them, from protocol 13. None
+  // for `..`, and for an entry deleted while it was listed.
+  Attr attr = 5;
 }
 
 message DirList {

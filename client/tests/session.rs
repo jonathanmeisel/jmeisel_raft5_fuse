@@ -696,3 +696,50 @@ fn a_path_reaches_its_grant_through_groups() {
     );
     assert_eq!(errno(s.block(vault.grant_at(&["nowhere"]))), libc::ENOENT);
 }
+
+// ---------------------------------------------------------------- listings
+
+/// A file `name` in `dir` with `bytes` in it, stored.
+fn stored_file(s: &Setup, dir: u64, name: &str, bytes: &[u8]) -> u64 {
+    let ino = s
+        .block(s.session.create(dir, OsStr::new(name), 0o644))
+        .unwrap()
+        .ino;
+    s.block(s.session.write(ino, 0, bytes)).unwrap();
+    s.block(s.session.flush(ino)).unwrap();
+    ino
+}
+
+#[test]
+fn the_servers_listing_carries_each_entrys_attributes() {
+    let s = Setup::new();
+    stored_file(&s, s.volume, "a.txt", b"hello");
+    stored_file(&s, s.volume, "empty", b"");
+    s.block(s.session.mkdir(s.volume, OsStr::new("d"), 0o700))
+        .unwrap();
+    let remote = s.session.vault().remote();
+    let items = s.block(remote.readdir(s.volume)).unwrap();
+    assert_eq!(items.len(), 5, "., .., and three entries");
+    for item in &items {
+        if item.name == ".." {
+            assert_eq!(item.attr, None);
+            continue;
+        }
+        let attr = item.attr.expect("listed with its attributes");
+        assert_eq!(attr, s.block(remote.getattr(item.ino)).unwrap());
+        assert_eq!(attr.kind, item.kind);
+    }
+}
+
+#[test]
+fn an_older_servers_listing_has_no_attributes() {
+    let mut s = Setup::new();
+    stored_file(&s, s.volume, "a.txt", b"hello");
+    drop(s.backend.replace_servers_speaking(12));
+    let session = open(&s.backend, |_| {});
+    let remote = session.vault().remote();
+    assert_eq!(remote.protocol(), 12);
+    let items = s.block(remote.readdir(s.volume)).unwrap();
+    assert!(items.iter().any(|i| i.kind == Kind::File));
+    assert!(items.iter().all(|i| i.attr.is_none()));
+}
