@@ -5,6 +5,10 @@
 // - SVAR asks for a preview while it renders, so `url` answers at once:
 //   the preview if it is ready, else null, and it starts the work. The map
 //   of ready previews is reactive, so SVAR renders again when one arrives.
+// - A key goes into the map, as null, as soon as its work is queued. A
+//   SvelteMap read of a missing key wakes the reader on every change to
+//   the map: the details pane would read its file's facts again, and
+//   blink, on each other preview that arrives.
 // - A preview means fetching and decrypting the file (the start of it, for
 //   text), so only files up to MAX_BYTES get one, two at a time. A RAW
 //   photo's comes from the small preview inside it, which costs about 1 MB
@@ -108,10 +112,13 @@ export function mimeOf(name) {
 }
 
 export function previews(fs) {
-  /// Ready previews, by key: a blob: URL, or "" for a file that has none.
+  /// Previews, by key: a blob: URL, "" for a file that has none, or null
+  /// while it is drawn.
   const ready = new SvelteMap();
   const waiting = [];
   const started = new Set();
+  /// Keys queued during this render, to put in `ready` after it.
+  const fresh = [];
   /// Keys asked for since the open folder changed: their cards may show.
   let inView = new Set();
   let running = 0;
@@ -119,6 +126,14 @@ export function previews(fs) {
   // A file's key changes when it changes, so an edited file is drawn
   // again.
   const keyOf = (file) => `${file.id}\n${file.size}\n${file.date?.getTime?.() ?? ""}`;
+
+  // Puts the keys just queued in the map, then starts their work. Not
+  // while SVAR renders: a render can't change state.
+  function start() {
+    for (const key of fresh) if (!ready.has(key)) ready.set(key, null);
+    fresh.length = 0;
+    next();
+  }
 
   function next() {
     while (running < AT_ONCE && waiting.length) {
@@ -142,7 +157,7 @@ export function previews(fs) {
   function trim() {
     for (const [key, url] of ready) {
       if (ready.size <= MAX_KEPT) break;
-      if (inView.has(key)) continue;
+      if (url === null || inView.has(key)) continue;
       if (url) URL.revokeObjectURL(url);
       ready.delete(key);
       started.delete(key);
@@ -158,14 +173,13 @@ export function previews(fs) {
       if (kind !== "raw" && file.size > MAX_BYTES) return null;
       const key = keyOf(file);
       inView.add(key);
-      if (ready.has(key)) return ready.get(key) || null;
       if (!started.has(key)) {
         started.add(key);
         waiting.push({ key, file, kind });
-        // Not while SVAR renders.
-        queueMicrotask(next);
+        if (!fresh.length) queueMicrotask(start);
+        fresh.push(key);
       }
-      return null;
+      return ready.get(key) || null;
     },
 
     /// Lets `trim` drop previews of the folder left: its cards are gone.
@@ -176,6 +190,7 @@ export function previews(fs) {
     /// Frees every preview, at logout.
     clear() {
       waiting.length = 0;
+      fresh.length = 0;
       for (const url of ready.values()) if (url) URL.revokeObjectURL(url);
       ready.clear();
       started.clear();

@@ -2202,6 +2202,49 @@ test("there is one search box, and on a phone it leaves the folder menu room", a
   await expect(folder).toBeVisible();
 });
 
+test("the details pane stays still while other previews load", async ({ page }) => {
+  // A file's details read its preview. While that preview is queued, each
+  // other preview that arrives must not draw the pane again: its rows
+  // blinked once per preview in a big folder.
+  const problems = watch(page);
+  await enrol(page, "zed");
+  await login(page, "zed");
+  await addFolder(page, "pics");
+  await open(page, "pics");
+  await page.getByRole("button", { name: /^Folder \(/ }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Show details" }).click();
+  const png = fixture("receipt.png");
+  const files = Array.from({ length: 80 }, (_, i) => ({
+    name: `p${String(i).padStart(2, "0")}.png`,
+    mimeType: "image/png",
+    buffer: png,
+  }));
+  for (const batch of [files.slice(0, 40), files.slice(40)]) {
+    await page.locator("input[type=file]").setInputFiles(batch);
+    await expect(item(page, batch.at(-1).name)).toBeAttached(SLOW);
+  }
+  const info = page.locator(".wx-filemanager .wx-content > .wx-info");
+  const counted = info.evaluate(async (el) => {
+    let removed = 0;
+    const seen = new MutationObserver((list) => {
+      for (const m of list) for (const n of m.removedNodes) if (n.classList?.contains("wx-name")) removed++;
+    });
+    seen.observe(el, { subtree: true, childList: true });
+    await new Promise((r) => setTimeout(r, 10_000));
+    seen.disconnect();
+    return removed;
+  });
+  await item(page, "p79.png").click();
+  // The last file's preview is still queued, so the test sees the pane
+  // wait for it.
+  expect(await info.locator("img[src^='blob:']").count()).toBe(0);
+  await expect(info).toContainText("Not indexed yet", SLOW);
+  // One redraw when its own preview arrives; none for the others.
+  expect(await counted).toBeLessThanOrEqual(2);
+  await expect(info.locator("img[src^='blob:']")).toHaveCount(1, SLOW);
+  expect(problems).toEqual([]);
+});
+
 test("one bar: the folder menu sets the view, and a phone's tree button opens the tree", async ({ browser }) => {
   const desk = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
   const problems = watch(desk);
