@@ -1003,16 +1003,16 @@ impl Fs {
     /// The entries of directory `path`, without `.` and `..`. The root also
     /// lists `.snapshot`, the read-only snapshots.
     ///
-    /// - Lists the folder, found from remembered names.
-    /// - Then asks at once for each entry's attributes, how its folders are
-    ///   shared, and their sizes.
+    /// - Lists the folder, found from remembered names, with each entry's
+    ///   attributes: one round trip from a server that lists them.
+    /// - Then asks at once how its folders are shared, and their sizes.
     pub fn readdir(&self, path: String) -> Promise {
         let inner = Rc::clone(&self.0);
         promise(async move {
             let session = &inner.session;
             let (dir, items) = inner
                 .at_path(&path, |ino| async move {
-                    Ok((ino, session.readdir(ino).await?))
+                    Ok((ino, session.readdir_with_attrs(ino).await?))
                 })
                 .await?;
             let items: Vec<_> = items.into_iter().filter(|i| !i.is_dot()).collect();
@@ -1021,28 +1021,21 @@ impl Fs {
                 .filter(|i| i.kind == Kind::Directory && !is_group(i.ino))
                 .map(|i| i.ino)
                 .collect();
-            let (attrs, marks, sizes) = futures_util::join!(
-                join_all(items.iter().map(|item| session.lookup(dir, &item.name))),
+            let (marks, sizes) = futures_util::join!(
                 inner.shared_marks(&path, &folders),
                 inner.folder_sizes(&path, &folders),
             );
             let marks = marks?;
             let mut entries = Vec::with_capacity(items.len() + 1);
-            for (item, attr) in items.iter().zip(attrs) {
-                match attr {
-                    Ok(attr) => {
-                        let mut entry = Entry::new(&item.name, &attr);
-                        entry.top = is_virtual(dir) && !entry.group;
-                        if entry.kind == "folder" {
-                            entry.shared = marks.get(&entry.ino).copied();
-                            entry.size = sizes.get(&entry.ino).copied();
-                        }
-                        entries.push(entry);
-                    }
-                    // Removed since the listing.
-                    Err(e) if e.errno == errno::ENOENT => {}
-                    Err(e) => return Err(e),
+            // Every entry but `..` comes with its attributes.
+            for (item, attr) in items.iter().filter_map(|i| Some((i, i.attr?))) {
+                let mut entry = Entry::new(&item.name, &attr);
+                entry.top = is_virtual(dir) && !entry.group;
+                if entry.kind == "folder" {
+                    entry.shared = marks.get(&entry.ino).copied();
+                    entry.size = sizes.get(&entry.ino).copied();
                 }
+                entries.push(entry);
             }
             if path.trim_matches('/').is_empty() {
                 let snapshots = session.lookup(dir, OsStr::new(".snapshot")).await?;

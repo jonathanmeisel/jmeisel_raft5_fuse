@@ -402,6 +402,11 @@ A mount fails over between every server in the profile (or given with
 read-only (7.3); the mount says so on its terminal the first time it
 opens one.
 
+A folder's listing comes with each entry's size and dates, so `ls -l`
+in a folder of hundreds of files is one round trip to a server. Servers
+older than protocol 13 list names only; the mount and the web app then
+ask for each entry's details, 16 at a time.
+
 To unmount:
 
   fusermount3 -u ~/raft5fs
