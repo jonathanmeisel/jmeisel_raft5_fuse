@@ -220,6 +220,99 @@ fn setattr_can_change_permissions() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+// --------------------------------------------------------------- listings
+
+/// How many of `counts` the mount has seen: lookups, getattrs, listings.
+fn seen(counts: &raft5fs_fuse::filesystem::OpCounts) -> (u64, u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        counts.lookups.load(Relaxed),
+        counts.getattrs.load(Relaxed),
+        counts.listings.load(Relaxed),
+    )
+}
+
+/// Longer than the mount's attribute TTL: the kernel then forgets what it
+/// knew of each entry from making it.
+const PAST_TTL: std::time::Duration = std::time::Duration::from_millis(1100);
+
+#[test]
+fn a_long_listing_is_fetched_once() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let h = support::setup();
+    // The kernel reads a listing in pieces, the last one empty, so even a
+    // short listing takes two requests.
+    let long = "a-name-long-enough-that-fewer-fit-in-one-piece-of-a-listing";
+    for n in 0..60 {
+        fs::write(h.path().join(format!("{long}-{n:03}")), b"x").unwrap();
+    }
+    let reads = h.mount.counts.listing_reads.load(Relaxed);
+    let (_, _, before) = seen(&h.mount.counts);
+    let names = fs::read_dir(h.path()).unwrap().count();
+    let (_, _, after) = seen(&h.mount.counts);
+    assert_eq!(names, 60);
+    let pieces = h.mount.counts.listing_reads.load(Relaxed) - reads;
+    assert!(pieces >= 2, "read in {pieces} pieces");
+    assert_eq!(after - before, 1);
+}
+
+#[test]
+fn a_long_listing_needs_no_lookup_per_entry() {
+    let h = support::setup();
+    for n in 0..50 {
+        fs::write(h.path().join(format!("f{n}")), vec![b'x'; n]).unwrap();
+    }
+    std::thread::sleep(PAST_TTL);
+    let entries: Vec<_> = fs::read_dir(h.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    let (lookups, getattrs, _) = seen(&h.mount.counts);
+    // As `ls -l` does: a stat of each entry just listed.
+    for path in &entries {
+        let n: usize = path.file_name().unwrap().to_str().unwrap()[1..]
+            .parse()
+            .unwrap();
+        assert_eq!(fs::symlink_metadata(path).unwrap().len(), n as u64);
+    }
+    assert_eq!(seen(&h.mount.counts).0, lookups, "no lookups");
+    assert_eq!(seen(&h.mount.counts).1, getattrs, "no getattrs");
+}
+
+#[test]
+fn a_directory_listed_again_shows_what_changed() {
+    let h = support::setup();
+    fs::write(h.path().join("a"), b"a").unwrap();
+    assert_eq!(fs::read_dir(h.path()).unwrap().count(), 1);
+    fs::write(h.path().join("b"), b"bb").unwrap();
+    fs::remove_file(h.path().join("a")).unwrap();
+    let listed: Vec<_> = fs::read_dir(h.path())
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (e.file_name(), e.metadata().unwrap().len())
+        })
+        .collect();
+    assert_eq!(listed, [("b".into(), 2)]);
+}
+
+#[test]
+fn a_file_being_written_lists_its_written_size() {
+    let h = support::setup();
+    let path = h.path().join("growing");
+    let mut file = fs::File::create(&path).unwrap();
+    file.write_all(&[7; 1000]).unwrap();
+    // Still open: the bytes may be buffered in the mount, not stored.
+    let listed = fs::read_dir(h.path())
+        .unwrap()
+        .map(|e| e.unwrap())
+        .find(|e| e.file_name() == "growing")
+        .unwrap();
+    assert_eq!(listed.metadata().unwrap().len(), 1000);
+    drop(file);
+    assert_eq!(fs::metadata(&path).unwrap().len(), 1000);
+}
+
 // --------------------------------------------------------------- chunking
 
 #[test]

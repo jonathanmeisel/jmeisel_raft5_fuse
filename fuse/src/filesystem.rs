@@ -7,16 +7,23 @@
 //! The filesystem has no owners: grants control access. A mount shows the
 //! local user who made it as the owner of everything, and refuses to give
 //! anything to anyone else.
+//!
+//! Listings: each open directory keeps the listing it fetched (`Listing`),
+//! so the kernel's later pieces of one listing cost nothing. The kernel
+//! reads them with `readdirplus`, so the attributes come with the names
+//! and an `ls -l` makes no lookup per entry.
 
-use std::ffi::OsStr;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use fuser::{
     AccessFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation,
-    INodeNo, KernelConfig, LockOwner, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate, ReplyData,
-    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow,
-    WriteFlags,
+    INodeNo, InitFlags, KernelConfig, LockOwner, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate,
+    ReplyData, ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs,
+    ReplyWrite, Request, TimeOrNow, WriteFlags,
 };
 use raft5fs_client::pruner::PrunerConfig;
 use raft5fs_client::remote::Credentials;
@@ -83,6 +90,36 @@ fn noreplace(flags: RenameFlags) -> Option<bool> {
     flags.is_empty().then_some(false)
 }
 
+/// How many of some kernel requests a mount has answered, for tests and
+/// for finding where time goes.
+#[derive(Debug, Default)]
+pub struct OpCounts {
+    pub lookups: AtomicU64,
+    pub getattrs: AtomicU64,
+    /// The kernel's requests for a piece of a listing.
+    pub listing_reads: AtomicU64,
+    /// Listings fetched from the session: one per open directory, unless
+    /// it is read from the start again.
+    pub listings: AtomicU64,
+}
+
+/// One entry of a kept listing, in the kernel's terms.
+struct Listed {
+    ino: u64,
+    kind: Kind,
+    name: OsString,
+    /// `None` only for `..`, or in a listing made for `readdir`, which
+    /// needs none.
+    attr: Option<FileAttr>,
+}
+
+/// The listing an open directory fetched, kept until `releasedir`.
+struct Listing {
+    entries: Vec<Listed>,
+    /// Whether every entry but `..` has its attributes.
+    with_attrs: bool,
+}
+
 pub struct Raft5Fs {
     rt: Handle,
     /// How `init` opens the session. `init` takes it.
@@ -92,6 +129,10 @@ pub struct Raft5Fs {
     /// The owner that everything shows: the local user who mounted it.
     uid: u32,
     gid: u32,
+    /// Each open directory's listing, by its handle.
+    listings: Mutex<HashMap<u64, Arc<Listing>>>,
+    next_handle: AtomicU64,
+    counts: Arc<OpCounts>,
 }
 
 impl Raft5Fs {
@@ -107,7 +148,16 @@ impl Raft5Fs {
             session: OnceLock::new(),
             uid: unsafe { libc::getuid() },
             gid: unsafe { libc::getgid() },
+            listings: Mutex::new(HashMap::new()),
+            next_handle: AtomicU64::new(1),
+            counts: Arc::default(),
         }
+    }
+
+    /// The mount's request counts. Take them before mounting: the mount
+    /// owns the filesystem after.
+    pub fn counts(&self) -> Arc<OpCounts> {
+        Arc::clone(&self.counts)
     }
 
     fn config(&mut self) -> &mut SessionConfig {
@@ -180,6 +230,52 @@ impl Raft5Fs {
         }
     }
 
+    /// Directory `ino`'s listing for open handle `fh`, from `offset`.
+    ///
+    /// - At offset 0 it is fetched, and kept for the handle: so
+    ///   `rewinddir` sees the directory as it is now.
+    /// - At a later offset the kept one serves, unless it lacks the
+    ///   attributes that `with_attrs` asks for.
+    fn listing(
+        &self,
+        ino: u64,
+        fh: FileHandle,
+        offset: u64,
+        with_attrs: bool,
+    ) -> Result<Arc<Listing>, FsError> {
+        self.counts.listing_reads.fetch_add(1, Ordering::Relaxed);
+        if offset > 0
+            && let Some(kept) = self.listings.lock().unwrap().get(&fh.0)
+            && (kept.with_attrs || !with_attrs)
+        {
+            return Ok(Arc::clone(kept));
+        }
+        self.counts.listings.fetch_add(1, Ordering::Relaxed);
+        let session = self.session();
+        let items = if with_attrs {
+            self.block(session.readdir_with_attrs(ino))?
+        } else {
+            self.block(session.readdir(ino))?
+        };
+        let listing = Arc::new(Listing {
+            entries: items
+                .into_iter()
+                .map(|i| Listed {
+                    ino: i.ino,
+                    kind: i.kind,
+                    attr: i.attr.map(|a| self.to_file_attr(&a)),
+                    name: i.name,
+                })
+                .collect(),
+            with_attrs,
+        });
+        self.listings
+            .lock()
+            .unwrap()
+            .insert(fh.0, Arc::clone(&listing));
+        Ok(listing)
+    }
+
     /// Whether `uid`/`gid` would give something to a user other than the
     /// mount's user. That is not possible, because there are no owners to
     /// change. Asking for the mount's own user changes nothing, and is
@@ -221,7 +317,10 @@ impl Filesystem for Raft5Fs {
     /// Opens the session (connects, logs in, and opens the account's keys)
     /// before any other method runs. This is the only call with `&mut
     /// self`.
-    fn init(&mut self, _req: &Request, _config: &mut KernelConfig) -> std::io::Result<()> {
+    fn init(&mut self, _req: &Request, kernel: &mut KernelConfig) -> std::io::Result<()> {
+        // Listings with attributes. A kernel without them sends `readdir`,
+        // which works too.
+        let _ = kernel.add_capabilities(InitFlags::FUSE_DO_READDIRPLUS);
         let config = self.config.take().expect("init runs once");
         let session = self.block(Session::open(config)).map_err(|e| {
             eprintln!("{}", e.message);
@@ -232,10 +331,12 @@ impl Filesystem for Raft5Fs {
     }
 
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        self.counts.lookups.fetch_add(1, Ordering::Relaxed);
         self.reply_entry(reply, self.block(self.session().lookup(parent.0, name)));
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        self.counts.getattrs.fetch_add(1, Ordering::Relaxed);
         self.reply_attr(reply, self.block(self.session().getattr(ino.0)));
     }
 
@@ -346,12 +447,28 @@ impl Filesystem for Raft5Fs {
         );
     }
 
-    /// Same as `open`, for `opendir(3)`.
+    /// Same as `open`, for `opendir(3)`, with a handle of its own for the
+    /// listing it keeps.
     fn opendir(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
-        reply_opened(
-            reply,
-            self.block(self.session().access(ino.0, open_mask(flags))),
-        );
+        match self.block(self.session().access(ino.0, open_mask(flags))) {
+            Ok(()) => {
+                let fh = self.next_handle.fetch_add(1, Ordering::Relaxed);
+                reply.opened(FileHandle(fh), FopenFlags::empty());
+            }
+            Err(e) => reply.error(errno(&e)),
+        }
+    }
+
+    fn releasedir(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        _flags: OpenFlags,
+        reply: ReplyEmpty,
+    ) {
+        self.listings.lock().unwrap().remove(&fh.0);
+        reply.ok();
     }
 
     /// The mount does not use `default_permissions`, so the kernel checks
@@ -465,20 +582,59 @@ impl Filesystem for Raft5Fs {
         &self,
         _req: &Request,
         ino: INodeNo,
-        _fh: FileHandle,
+        fh: FileHandle,
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        let items = match self.block(self.session().readdir(ino.0)) {
-            Ok(items) => items,
+        let listing = match self.listing(ino.0, fh, offset, false) {
+            Ok(listing) => listing,
             Err(e) => return reply.error(errno(&e)),
         };
-        for (i, item) in items.into_iter().enumerate().skip(offset as usize) {
+        for (i, item) in listing.entries.iter().enumerate().skip(offset as usize) {
             if reply.add(
                 INodeNo(item.ino),
                 (i + 1) as u64,
                 file_type(item.kind),
                 &item.name,
+            ) {
+                break;
+            }
+        }
+        reply.ok();
+    }
+
+    /// `readdir` with each entry's attributes, which the kernel keeps as
+    /// if it had looked each one up.
+    fn readdirplus(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        fh: FileHandle,
+        offset: u64,
+        mut reply: ReplyDirectoryPlus,
+    ) {
+        let listing = match self.listing(ino.0, fh, offset, true) {
+            Ok(listing) => listing,
+            Err(e) => return reply.error(errno(&e)),
+        };
+        // The kernel ignores the attributes of `.` and `..`, but each entry
+        // must have some: `..` gets the directory's own.
+        let Some(own) = listing
+            .entries
+            .iter()
+            .find(|e| e.name == ".")
+            .and_then(|e| e.attr)
+        else {
+            return reply.error(Errno::EIO);
+        };
+        for (i, item) in listing.entries.iter().enumerate().skip(offset as usize) {
+            if reply.add(
+                INodeNo(item.ino),
+                (i + 1) as u64,
+                &item.name,
+                &TTL,
+                &item.attr.unwrap_or(own),
+                Generation(0),
             ) {
                 break;
             }

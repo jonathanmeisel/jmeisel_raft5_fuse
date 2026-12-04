@@ -13,7 +13,9 @@ use std::time::Duration;
 use fuser::{BackgroundSession, Config, MountOption};
 use raft5fs_client::pruner::PrunerConfig;
 use raft5fs_client::vault::KnownKeys;
-use raft5fs_fuse::filesystem::Raft5Fs;
+use std::sync::Arc;
+
+use raft5fs_fuse::filesystem::{OpCounts, Raft5Fs};
 use tokio::runtime::Runtime;
 
 pub use raft5fs_testkit::*;
@@ -26,6 +28,8 @@ pub struct MountedFs {
     pub root: PathBuf,
     /// Where tests work: the root, or a volume in it (see `in_volume`).
     pub path: PathBuf,
+    /// How many of some requests the kernel sent the mount.
+    pub counts: Arc<OpCounts>,
 }
 
 impl MountedFs {
@@ -64,6 +68,7 @@ impl MountedFs {
             fs = fs.with_pruning(config);
         }
         let path = temp_dir("mnt");
+        let counts = fs.counts();
 
         let mut options = Config::default();
         options.mount_options = vec![MountOption::FSName("raft5fs-test".to_string())];
@@ -79,6 +84,7 @@ impl MountedFs {
             session: Some(session),
             root: path.clone(),
             path,
+            counts,
         }
     }
 
