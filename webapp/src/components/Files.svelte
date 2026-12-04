@@ -719,6 +719,7 @@
 
   /// Adds a history entry for the folder SVAR moved to.
   function moved({ id }) {
+    preview.folderChanged();
     if (id) showSharing(id);
     if (id) refreshGone(id);
     if (following || !id || location.hash === pathHash(id)) return;

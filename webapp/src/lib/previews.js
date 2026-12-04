@@ -6,9 +6,13 @@
 //   the preview if it is ready, else null, and it starts the work. The map
 //   of ready previews is reactive, so SVAR renders again when one arrives.
 // - A preview means fetching and decrypting the file (the start of it, for
-//   text), so only files up to MAX_BYTES get one, two at a time, and at
-//   most MAX_KEPT stay cached. A RAW photo's comes from the small preview
-//   inside it, which costs about 1 MB to read, whatever its size.
+//   text), so only files up to MAX_BYTES get one, two at a time. A RAW
+//   photo's comes from the small preview inside it, which costs about 1 MB
+//   to read, whatever its size.
+// - At most MAX_KEPT stay cached, but never fewer than the open folder
+//   shows: SVAR draws a card for every file, so a dropped preview of the
+//   open folder is asked for again at once, and would push out the next.
+//   Only previews from other folders go (see `folderChanged`).
 // - HEIC pictures are tried: Safari shows them, other browsers don't, but
 //   some phones save JPEGs with that name.
 // - SVG never gets one: it can carry scripts.
@@ -108,6 +112,8 @@ export function previews(fs) {
   const ready = new SvelteMap();
   const waiting = [];
   const started = new Set();
+  /// Keys asked for since the open folder changed: their cards may show.
+  let inView = new Set();
   let running = 0;
 
   // A file's key changes when it changes, so an edited file is drawn
@@ -132,10 +138,11 @@ export function previews(fs) {
     }
   }
 
-  // Drops the oldest previews past MAX_KEPT.
+  // Drops the oldest previews past MAX_KEPT that no card shows now.
   function trim() {
     for (const [key, url] of ready) {
       if (ready.size <= MAX_KEPT) break;
+      if (inView.has(key)) continue;
       if (url) URL.revokeObjectURL(url);
       ready.delete(key);
       started.delete(key);
@@ -150,6 +157,7 @@ export function previews(fs) {
       if (kind !== "image" && kind !== "text" && kind !== "raw") return null;
       if (kind !== "raw" && file.size > MAX_BYTES) return null;
       const key = keyOf(file);
+      inView.add(key);
       if (ready.has(key)) return ready.get(key) || null;
       if (!started.has(key)) {
         started.add(key);
@@ -160,12 +168,18 @@ export function previews(fs) {
       return null;
     },
 
+    /// Lets `trim` drop previews of the folder left: its cards are gone.
+    folderChanged() {
+      inView = new Set();
+    },
+
     /// Frees every preview, at logout.
     clear() {
       waiting.length = 0;
       for (const url of ready.values()) if (url) URL.revokeObjectURL(url);
       ready.clear();
       started.clear();
+      inView.clear();
     },
   };
 }

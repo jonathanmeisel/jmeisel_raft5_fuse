@@ -224,9 +224,15 @@ cargo build -p raft5fs --no-default-features --features index
 npm run wasm
 npm run model
 npm run test:parity                # the model gives native clients' vectors
+npm run test:unit                  # the preview cache, with a fake worker
 npx playwright test
 MEMORY_TEST=1 npx playwright test -g memory   # what a search holds (about 30 min)
 ```
+
+`test:unit` checks that a folder with more pictures than the preview
+cache keeps (300) draws each preview once: SVAR draws every card, so the
+cache keeps all of the open folder's previews and drops only other
+folders'.
 
 `test:parity` runs the app's models module in Node and checks its token
 ids, and its vectors to cosine 0.999, against

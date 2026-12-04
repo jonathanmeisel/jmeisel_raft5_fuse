@@ -176,6 +176,8 @@ jobs:
         run: npm run model
       - name: The browser's model gives native clients' vectors
         run: npm run test:parity
+      - name: The preview cache keeps the open folder's previews
+        run: npm run test:unit
       # The browser tests run `raft5fs index`, whose models are fetched once
       # and kept, by the pins in models.json.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
