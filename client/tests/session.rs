@@ -699,14 +699,14 @@ fn a_path_reaches_its_grant_through_groups() {
 
 // ---------------------------------------------------------------- listings
 
-/// A file `name` in `dir` with `bytes` in it, stored.
+/// A file `name` in `dir` with `bytes` in it, stored and closed.
 fn stored_file(s: &Setup, dir: u64, name: &str, bytes: &[u8]) -> u64 {
     let ino = s
         .block(s.session.create(dir, OsStr::new(name), 0o644))
         .unwrap()
         .ino;
     s.block(s.session.write(ino, 0, bytes)).unwrap();
-    s.block(s.session.flush(ino)).unwrap();
+    s.block(s.session.release(ino)).unwrap();
     ino
 }
 
@@ -742,4 +742,84 @@ fn an_older_servers_listing_has_no_attributes() {
     let items = s.block(remote.readdir(s.volume)).unwrap();
     assert!(items.iter().any(|i| i.kind == Kind::File));
     assert!(items.iter().all(|i| i.attr.is_none()));
+}
+
+/// Checks that every entry of `items` but `..` has the attributes that
+/// `getattr` gives.
+fn assert_attrs_as_getattr(s: &Setup, items: &[raft5fs_proto::types::DirItem]) {
+    for item in items.iter().filter(|i| i.name != "..") {
+        let attr = item
+            .attr
+            .unwrap_or_else(|| panic!("{:?} has none", item.name));
+        assert_eq!(
+            attr,
+            s.block(s.session.getattr(item.ino)).unwrap(),
+            "{:?}",
+            item.name
+        );
+    }
+}
+
+#[test]
+fn a_listing_with_attributes_is_one_round_trip() {
+    let s = Setup::new();
+    for n in 0..20 {
+        stored_file(&s, s.volume, &format!("f{n}"), b"some bytes");
+    }
+    // The folder's key is known after a first listing.
+    s.block(s.session.readdir(s.volume)).unwrap();
+    let before = requests(&s.session);
+    let items = s.block(s.session.readdir_with_attrs(s.volume)).unwrap();
+    assert_eq!(requests(&s.session) - before, 1);
+    assert_eq!(items.len(), 22);
+    assert_attrs_as_getattr(&s, &items);
+}
+
+#[test]
+fn a_file_with_buffered_writes_lists_its_buffered_size() {
+    let s = Setup::new();
+    let ino = stored_file(&s, s.volume, "f", b"abc");
+    s.block(s.session.write(ino, 3, b"defgh")).unwrap();
+    let item = |items: Vec<raft5fs_proto::types::DirItem>| {
+        items.into_iter().find(|i| i.name == "f").unwrap()
+    };
+    // The server's size is out of date, so the plain listing gives none.
+    let plain = item(s.block(s.session.readdir(s.volume)).unwrap());
+    assert_eq!(plain.attr, None);
+    let full = item(s.block(s.session.readdir_with_attrs(s.volume)).unwrap());
+    assert_eq!(full.attr.unwrap().size, 8);
+}
+
+#[test]
+fn the_virtual_root_and_snapshots_list_with_attributes() {
+    let s = Setup::new();
+    stored_file(&s, s.volume, "f", b"then");
+    s.backend.snapshot("s1");
+    let root = s.block(s.session.readdir_with_attrs(VIRTUAL_ROOT)).unwrap();
+    assert_attrs_as_getattr(&s, &root);
+
+    let list = s.block(s.session.resolve(b"/.snapshot")).unwrap().ino;
+    let snaps = s.block(s.session.readdir_with_attrs(list)).unwrap();
+    assert!(snaps.iter().any(|i| i.name == "s1"));
+    assert_attrs_as_getattr(&s, &snaps);
+
+    let old = s.block(s.session.resolve(b"/.snapshot/s1/v")).unwrap().ino;
+    let items = s.block(s.session.readdir_with_attrs(old)).unwrap();
+    assert_attrs_as_getattr(&s, &items);
+    let f = items.iter().find(|i| i.name == "f").unwrap().attr.unwrap();
+    assert_eq!(f.size, 4);
+    assert_eq!(f.perm & 0o222, 0, "read-only in a snapshot");
+}
+
+#[test]
+fn an_older_server_still_lists_with_attributes() {
+    let mut s = Setup::new();
+    for n in 0..20 {
+        stored_file(&s, s.volume, &format!("f{n}"), b"x");
+    }
+    drop(s.backend.replace_servers_speaking(12));
+    s.session = open(&s.backend, |_| {});
+    let items = s.block(s.session.readdir_with_attrs(s.volume)).unwrap();
+    assert_eq!(items.len(), 22);
+    assert_attrs_as_getattr(&s, &items);
 }

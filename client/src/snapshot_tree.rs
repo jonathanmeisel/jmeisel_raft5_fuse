@@ -340,7 +340,9 @@ impl SnapshotTree {
                 ];
                 for info in live.remote().list_snapshots().await? {
                     let snap = self.snap(live, info);
-                    items.push(item(snap.root, Kind::Directory, &snap.name));
+                    let mut listed = item(snap.root, Kind::Directory, &snap.name);
+                    listed.attr = Some(Self::dir_attr(snap.root, snap.created));
+                    items.push(listed);
                 }
                 Ok(items)
             }
@@ -365,11 +367,13 @@ impl SnapshotTree {
                 // A grant's `..` is where it shows, as in the live filesystem.
                 let above_grant = snap.vault.is_grant_root(node);
                 for item in &mut items {
-                    item.ino = if above_grant && item.name == ".." {
-                        self.shown_parent(&snap, node)
+                    if above_grant && item.name == ".." {
+                        item.ino = self.shown_parent(&snap, node);
+                        item.attr = None;
                     } else {
-                        self.number(&snap, item.ino)
-                    };
+                        item.ino = self.number(&snap, item.ino);
+                        item.attr = item.attr.map(|a| self.node_attr(&snap, a));
+                    }
                 }
                 Ok(items)
             }

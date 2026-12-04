@@ -54,6 +54,11 @@ const REPORTED_BYTES: u64 = 1 << 50;
 /// The longest directory entry name that `statfs` reports.
 const NAME_MAX: u32 = 255;
 
+/// How many `getattr`s `readdir_with_attrs` sends at once, for entries
+/// listed without attributes: enough to hide the round trips, few enough
+/// not to flood a server.
+const ATTR_FETCHES: usize = 16;
+
 /// How to open a session.
 pub struct SessionConfig {
     /// Servers to use, as `https://host:port`. Any of them will do.
@@ -348,6 +353,14 @@ impl Session {
 
     fn existing_write_slot(&self, ino: u64) -> Option<Slot> {
         self.write_bufs.lock().unwrap().get(&ino).cloned()
+    }
+
+    /// Whether `ino` has writes here that the server may not have yet. A
+    /// slot can stay after its file is closed (its timer holds it), so a
+    /// slot alone says nothing. A slot that is busy counts.
+    fn has_buffered_writes(&self, ino: u64) -> bool {
+        self.existing_write_slot(ino)
+            .is_some_and(|slot| slot.try_lock().map_or(true, |b| !b.is_empty()))
     }
 
     /// Commits what `buf` holds, and holds its lock for the round trip, so
@@ -902,10 +915,53 @@ impl Session {
     /// A directory's entries, including `.` and `..`. The names are kept
     /// for resolving paths (see `paths`), so opening one of them by path
     /// needs no round trip.
+    /// Directory `ino`'s entries, with the attributes that come at no
+    /// cost: those the server listed (`since::DIR_ATTRS`) and those known
+    /// here. An entry may have none; `readdir_with_attrs` fills them in.
     pub async fn readdir(&self, ino: u64) -> Result<Vec<DirItem>, FsError> {
-        let items = self.list(ino).await?;
-        for item in items.iter().filter(|i| !i.is_dot()) {
-            self.dentries.put(ino, &item.name, item.ino);
+        let mut items = self.list(ino).await?;
+        for item in &mut items {
+            if !item.is_dot() {
+                self.dentries.put(ino, &item.name, item.ino);
+            }
+            // A file with writes buffered here: its size needs `getattr`'s
+            // care.
+            if item.attr.is_some() && self.has_buffered_writes(item.ino) {
+                item.attr = None;
+            }
+        }
+        Ok(items)
+    }
+
+    /// `readdir`, with the attributes of every entry but `..`, for a front
+    /// end that shows them: one round trip from a server that lists them.
+    ///
+    /// - An entry listed without them (an older server, a file with
+    ///   buffered writes, a grant in the root) gets `getattr`'s, up to
+    ///   `ATTR_FETCHES` at a time.
+    /// - An entry deleted between the listing and its `getattr` is left
+    ///   out, as a later listing would leave it out.
+    pub async fn readdir_with_attrs(&self, ino: u64) -> Result<Vec<DirItem>, FsError> {
+        use futures_util::StreamExt;
+        let mut items = self.readdir(ino).await?;
+        let missing: Vec<usize> = (0..items.len())
+            .filter(|&n| items[n].attr.is_none() && items[n].name != "..")
+            .collect();
+        let fetched: Vec<_> =
+            futures_util::stream::iter(missing.iter().map(|&n| self.getattr(items[n].ino)))
+                .buffered(ATTR_FETCHES)
+                .collect()
+                .await;
+        let mut gone = Vec::new();
+        for (n, attr) in missing.into_iter().zip(fetched) {
+            match attr {
+                Ok(attr) => items[n].attr = Some(attr),
+                Err(e) if e.errno == errno::ENOENT => gone.push(n),
+                Err(e) => return Err(e),
+            }
+        }
+        for n in gone.into_iter().rev() {
+            items.remove(n);
         }
         Ok(items)
     }
