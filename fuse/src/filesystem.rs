@@ -120,12 +120,28 @@ struct Listing {
     with_attrs: bool,
 }
 
+/// Stops a mount's session when the mount can't be unmounted, for
+/// example because a program still has a file open there. `destroy` does
+/// the same at a normal unmount.
+pub struct Stopper(Arc<OnceLock<Arc<Session>>>);
+
+impl Stopper {
+    /// Stores buffered writes and gives up claims. Does nothing before
+    /// `init` has opened the session.
+    pub async fn stop(&self) {
+        if let Some(session) = self.0.get() {
+            session.shutdown().await;
+        }
+    }
+}
+
 pub struct Raft5Fs {
     rt: Handle,
     /// How `init` opens the session. `init` takes it.
     config: Option<SessionConfig>,
-    /// Opened by `init`, before the kernel sends any other request.
-    session: OnceLock<Arc<Session>>,
+    /// Opened by `init`, before the kernel sends any other request. A
+    /// `Stopper` shares it.
+    session: Arc<OnceLock<Arc<Session>>>,
     /// The owner that everything shows: the local user who mounted it.
     uid: u32,
     gid: u32,
@@ -145,13 +161,19 @@ impl Raft5Fs {
         Self {
             rt,
             config: Some(config),
-            session: OnceLock::new(),
+            session: Arc::default(),
             uid: unsafe { libc::getuid() },
             gid: unsafe { libc::getgid() },
             listings: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
             counts: Arc::default(),
         }
+    }
+
+    /// A handle that stops the session from outside the mount. Take it
+    /// before mounting: the mount owns the filesystem after.
+    pub fn stopper(&self) -> Stopper {
+        Stopper(Arc::clone(&self.session))
     }
 
     /// The mount's request counts. Take them before mounting: the mount

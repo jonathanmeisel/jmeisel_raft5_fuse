@@ -411,6 +411,13 @@ To unmount:
 
   fusermount3 -u ~/raft5fs
 
+Ctrl-C, or SIGTERM, does the same. If a program still has something
+open in the mount, the mount stores what is buffered and then detaches
+itself; that program then gets errors. A second Ctrl-C stops at once,
+and loses what is buffered. A mount that was killed (SIGKILL, a crash)
+leaves a broken mount point behind ("Transport endpoint is not
+connected"); the next `raft5fs mount` there detaches it first.
+
 Buffered writes are stored before the unmount completes. A program
 that needs to know its data is stored should call fsync, or check the
 result of close.
@@ -474,6 +481,63 @@ Nothing in the line is secret, but it decides whom the new device
 trusts, so move it yourself: a CA swapped on the way would point it at
 other servers. A key the new device already pins for a user is kept
 over the line's, and said so.
+
+6.3 MOUNT AT LOGIN
+
+Re-sealing after a revoke (7.2) and indexing for search (section 15)
+happen only while a native device has the filesystem mounted. A mount
+that starts at login does them without thought. On Linux, a systemd
+user service can start it. It runs as you, and it stops when you log
+out. A locked screen doesn't stop it.
+
+The password comes from the desktop keyring (GNOME Keyring or KWallet,
+through libsecret's `secret-tool`). Store it once:
+
+  secret-tool store --label="raft5fs alice" service raft5fs user alice
+
+Then write ~/.config/systemd/user/raft5fs.service. Give the full path
+to raft5fs (`command -v raft5fs`), because a user service doesn't read
+your shell's PATH:
+
+  [Unit]
+  Description=raft5fs mount
+  # Give up after 5 failed starts in 10 minutes, so a wrong password
+  # isn't tried for ever.
+  StartLimitIntervalSec=10min
+  StartLimitBurst=5
+
+  [Service]
+  ExecStartPre=/usr/bin/mkdir -p %h/raft5fs
+  # $$ is systemd's way to write $.
+  ExecStart=/bin/sh -c 'p=$$(secret-tool lookup service raft5fs user alice) && [ -n "$$p" ] && RAFT5FS_PASSWORD="$$p" exec /usr/local/bin/raft5fs mount %h/raft5fs'
+  Restart=on-failure
+  RestartSec=30
+  # Time to store buffered writes.
+  TimeoutStopSec=2min
+
+  [Install]
+  WantedBy=default.target
+
+and start it:
+
+  systemctl --user daemon-reload
+  systemctl --user enable --now raft5fs
+
+What it does:
+
+  - A failed start (the keyring is still locked, no network yet, the
+    servers don't answer) exits with an error, and systemd tries again
+    30 seconds later.
+  - `systemctl --user stop raft5fs` stores what is buffered and
+    unmounts, as Ctrl-C does.
+  - `fusermount3 -u ~/raft5fs` by hand ends the service normally, so it
+    stays stopped. `systemctl --user start raft5fs` mounts it again.
+  - `journalctl --user -u raft5fs` shows what the mount said, for
+    example shares from people not trusted yet.
+  - `--user` is needed because it's your service, not the system's: it
+    runs as you, with your keyring and profile, and only while you're
+    logged in. Don't turn on lingering (`loginctl enable-linger`) for
+    it. Then it would start at boot, before any keyring is unlocked.
 
 
 -------------------------------------------------------------------------

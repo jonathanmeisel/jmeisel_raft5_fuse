@@ -12,7 +12,7 @@ path = "src/main.rs"
 default = ["fuse", "webdav", "index"]
 # `raft5fs mount`. Needs FUSE (libfuse, or macFUSE) to build; leave it out
 # where there is none, as on a Mac without macFUSE.
-fuse = ["dep:raft5fs-fuse", "dep:fuser"]
+fuse = ["dep:raft5fs-fuse", "dep:fuser", "tokio/signal"]
 # `raft5fs webdav`.
 webdav = ["dep:raft5fs-webdav", "tokio/net", "tokio/signal"]
 # Search indexing (`raft5fs index`, and in mounts and WebDAV), and searching
