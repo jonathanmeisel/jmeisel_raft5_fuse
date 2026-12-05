@@ -94,7 +94,8 @@ pub const THUMB_PX: u32 = 256;
 ///   language check, in raft5fs-client).
 /// - 7: text read from pictures keeps only the lines the OCR model is sure
 ///   of, and is judged as language as a whole.
-pub const READER: u32 = 7;
+/// - 8: text read from a photo needs 20 words for a vector.
+pub const READER: u32 = 8;
 
 /// The reader version at which the reader of `format` last found more in
 /// a file (`Reader::version`). A file whose record has an older one is

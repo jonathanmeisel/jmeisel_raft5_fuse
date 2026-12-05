@@ -23,7 +23,6 @@ use raft5fs_indexer::embed::cache_dir;
 use raft5fs_indexer::{manifest, ocr};
 use raft5fs_search::extract::formats;
 use raft5fs_search::filter::FileType;
-use raft5fs_search::view::MIN_MEANING_WORDS;
 
 /// A small, fixed random source, so each run makes the same noise.
 struct Rng(u64);
@@ -176,7 +175,8 @@ fn read_pictures(dir: &std::path::Path) -> Vec<(String, Vec<(String, f32)>)> {
 }
 
 /// How the pictures in folder `var` fare: lines kept, and pictures whose
-/// kept text would be embedded (it reads as language, with enough words).
+/// kept text would be embedded, as a photo's (it reads as language, with
+/// `PHOTO_TEXT_MIN_WORDS` words).
 fn pictures(tok: &Tokenizer, what: &str, var: &str) {
     let Some(dir) = std::env::var_os(var) else {
         return;
@@ -193,8 +193,12 @@ fn pictures(tok: &Tokenizer, what: &str, var: &str) {
         lines += all.len();
         kept += text.len();
         let text = text.join("\n");
-        let embeds = raft5fs_search::text::terms(&text).len() >= MIN_MEANING_WORDS as usize
-            && Reading::of(tok, &text).passes(Expect::Prose);
+        let words = text
+            .split_whitespace()
+            .filter(|w| w.chars().any(char::is_alphabetic))
+            .count();
+        let embeds =
+            words >= ocr::PHOTO_TEXT_MIN_WORDS && Reading::of(tok, &text).passes(Expect::Prose);
         some += usize::from(!all.is_empty());
         embedded += usize::from(embeds);
         if show && !all.is_empty() {

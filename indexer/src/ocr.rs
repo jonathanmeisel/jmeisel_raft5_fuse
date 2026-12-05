@@ -26,7 +26,7 @@ use image::DynamicImage;
 use image::imageops::FilterType;
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use raft5fs_client::indexer::Ocr;
-pub use raft5fs_client::indexer::PICTURE_TEXT;
+pub use raft5fs_client::indexer::{PHOTO_TEXT_MIN_WORDS, PICTURE_TEXT};
 use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
 

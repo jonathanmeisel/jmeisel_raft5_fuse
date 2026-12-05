@@ -281,9 +281,17 @@ pub const LANGUAGE_CHECKED: u32 = 6;
 
 /// The reader version from which text read from pictures (OCR) keeps only
 /// the lines the OCR model is sure of, and is judged as language as a
-/// whole. A photo or scan with text read before is read again, by a device
-/// that reads text in pictures.
-pub const OCR_CONFIDENT: u32 = 7;
+/// whole; and a photo's needs `PHOTO_TEXT_MIN_WORDS` words for a vector. A
+/// photo or scan with text read before is read again, by a device that
+/// reads text in pictures.
+pub const PICTURE_TEXT_JUDGED: u32 = 8;
+
+/// The fewest words (with letters) of text read from a photo for it to get
+/// a vector; with fewer, it is found by its words only. A few words (a
+/// phone's status bar, a name, "2 years ago") say little, and their vector
+/// is close to every search's. The photo's own vector says what it shows.
+/// Scans are pages, and keep the usual rule.
+pub const PHOTO_TEXT_MIN_WORDS: usize = 20;
 
 /// Whether a photo or PDF that reader version `reader` read is read again
 /// only if it looks like it holds text in pictures: read without OCR, or
@@ -321,15 +329,26 @@ fn keywords_only(pieces: &mut Vec<(Chunk, String)>, text: &str) {
 
 /// Text read from pictures (OCR), as what is embedded and what is for
 /// keywords only: all of it goes one way, as it reads as language as a
-/// whole. Judged as a whole because the lines of a sign or a page are
+/// whole and has `min_words` words with letters. Judged as a whole because the lines of a sign or a page are
 /// often a word or two each. With no text model, nothing is embedded, and
 /// all of it is kept as text.
-async fn judge_picture_text(embed: Option<Arc<dyn Embed>>, text: &str) -> (String, String) {
+async fn judge_picture_text(
+    embed: Option<Arc<dyn Embed>>,
+    text: &str,
+    min_words: usize,
+) -> (String, String) {
     let Some(embed) = embed else {
         return (text.to_string(), String::new());
     };
     if text.trim().is_empty() {
         return (String::new(), String::new());
+    }
+    let words = text
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphabetic))
+        .count();
+    if words < min_words {
+        return (String::new(), text.to_string());
     }
     let reads = embed.language(vec![(text.to_string(), false)]).await;
     if reads.first().copied().unwrap_or(true) {
@@ -1318,10 +1337,10 @@ impl Pass<'_> {
         {
             return false;
         }
-        // Text read from pictures before only the lines the OCR model is
-        // sure of were kept: read again where OCR runs.
+        // Text read from pictures before it was judged as it is now: read
+        // again where OCR runs.
         if !before_ocr
-            && old.reader < OCR_CONFIDENT
+            && old.reader < PICTURE_TEXT_JUDGED
             && old.picture_text
             && self.tools.ocr.is_some()
             && self.stats.ocr_failed.is_none()
@@ -1486,7 +1505,7 @@ impl Pass<'_> {
             Ok(Some((text, pages))) => {
                 *judged = true;
                 self.stats.pictures_read += 1;
-                let (text, bad) = judge_picture_text(self.tools.embed.clone(), &text).await;
+                let (text, bad) = judge_picture_text(self.tools.embed.clone(), &text, 0).await;
                 let read = !text.trim().is_empty() || !bad.trim().is_empty();
                 *noise = bad;
                 let mut ex = got.unwrap_or_else(|| Extracted {
@@ -1623,7 +1642,8 @@ impl Pass<'_> {
             ..Extra::default()
         };
         if let (Some(_), Some(Some(t))) = (&extracted, &picture_text) {
-            let (good, bad) = judge_picture_text(self.tools.embed.clone(), t).await;
+            let (good, bad) =
+                judge_picture_text(self.tools.embed.clone(), t, PHOTO_TEXT_MIN_WORDS).await;
             picture_text = Some(Some(good));
             noise = bad;
         }

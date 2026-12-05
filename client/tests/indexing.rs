@@ -2440,7 +2440,8 @@ fn text_read_from_a_picture_is_judged_as_a_whole() {
     let fake = Fake::new("fake@1");
     let tools = reading(
         &fake,
-        "GARDEN CENTRE\nchairs\ntables and blue pots for the terrace\nopen every day",
+        "GARDEN CENTRE\nchairs\ntables and blue pots for the terrace\nopen every day\n\
+         from nine in the morning until six in the evening, and on Sundays",
     );
     pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &tools).unwrap();
     assert!(
@@ -2467,6 +2468,30 @@ fn text_read_from_a_picture_that_isnt_language_is_found_by_its_words_only() {
     assert_eq!(search(&backend, &tester, v, "chairs"), ["sticker.jpg"]);
     let row = row_of(&backend, &tester, v, "sticker.jpg");
     assert!(row.meta.picture_text, "text was read in it");
+}
+
+#[test]
+fn a_few_words_read_from_a_photo_are_found_by_their_words_only() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    write(
+        &backend,
+        &tester,
+        v,
+        "screenshot.jpg",
+        b"\xFF\xD8\xFF TEXTY",
+    );
+    let fake = Fake::new("fake@1");
+    let tools = reading(&fake, "11:45 LTE\nMarvin Fuentes\n2 years ago");
+    pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &tools).unwrap();
+    assert!(!fake.embedded("Marvin"), "too few words for a vector");
+    assert_eq!(search(&backend, &tester, v, "fuentes"), ["screenshot.jpg"]);
+    assert!(
+        row_of(&backend, &tester, v, "screenshot.jpg")
+            .meta
+            .picture_text
+    );
 }
 
 /// Reads files as an older reader did.

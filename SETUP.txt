@@ -1451,7 +1451,10 @@ found), just not by meaning. Of text read from a picture, the lines the
 OCR model isn't sure of are left out, even for words: they are mostly
 what it made of print too small to read, of patterns and of textures.
 The rest is judged as a whole: searched by meaning if it reads as
-language, else by words only. Source code is allowed its long names and
+language, else by words only. A photo needs 20 words of text for its
+text to be searched by meaning (a page, a receipt); a few words (a
+phone's status bar, a sign) are found by their words, and the photo by
+what it shows. Source code is allowed its long names and
 symbols. A device's first pass after this update reads again the photos
 and scanned PDFs with text in them (each takes a second or two), and,
 on a device that hasn't yet, the documents with vectors. raft5fs-eval's language_check example shows
