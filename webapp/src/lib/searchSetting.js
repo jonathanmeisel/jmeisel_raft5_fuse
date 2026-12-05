@@ -11,7 +11,14 @@
 //   meaning: on a computer without asking; on a phone or tablet, or with
 //   the browser's Data Saver or a slow connection, only once the person
 //   says yes (`meaningAllowed`).
-import { mobile } from "./pruneSetting.js";
+
+/// Whether this looks like a phone or tablet: the browser says so, or its
+/// only pointer is a finger.
+export function mobile() {
+  const said = navigator.userAgentData?.mobile;
+  if (said != null) return said;
+  return matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches;
+}
 
 const KEEP = "raft5fs:keep-search";
 const DOWNLOAD = "raft5fs:index-download";

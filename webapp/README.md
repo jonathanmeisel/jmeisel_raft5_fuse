@@ -9,11 +9,12 @@ client. The UI is [SVAR File Manager](https://svar.dev/svelte/filemanager/)
 ## Layout
 
 - `src/lib/worker.js`: the Worker. It holds the session and IndexedDB
-  (pins, the prune queue, and a remembered login; the pins are also merged
+  (pins and a remembered login; the pins are also merged
   with the account's sealed copy on the servers at each login and change,
   so every browser and device trusts the same keys), keeps the account's
-  other tabs up to date with its saves, and runs the background prune
-  when it holds the account's prune lock (one tab at a time).
+  other tabs up to date with its saves. It doesn't re-seal after a revoke,
+  as it doesn't index: native devices do both (`raft5fs prune --status`
+  shows what waits).
 - `src/lib/rpc.js`: the page's calls into the Worker.
 - `src/lib/route.js`: where the app is, in the URL's fragment (never sent to
   a server): `#/<path>` opens a folder or a file, browsing adds history
@@ -116,7 +117,7 @@ client. The UI is [SVAR File Manager](https://svar.dev/svelte/filemanager/)
   (`Pending.svelte`) lists what others have shared. The app looks for new
   shares every minute, and when the tab comes back into view.
 - Public links: `#link=<…>` logs in as the link's own account, in a
-  Worker that stores nothing (no IndexedDB, no prune), and shows its one
+  Worker that stores nothing (no IndexedDB), and shows its one
   folder read-only. The fragment leaves the address bar at once. Whoever
   can change a folder can show its links again (`LinkField.svelte`, in
   "Shared with…"): their secrets are in the folder's sealed grantee list.
@@ -225,7 +226,7 @@ cargo build -p raft5fs --no-default-features --features index
 npm run wasm
 npm run model
 npm run test:parity                # the model gives native clients' vectors
-npm run test:unit                  # the preview cache; the re-seal bar's line
+npm run test:unit                  # the preview cache, with a fake worker
 npx playwright test
 MEMORY_TEST=1 npx playwright test -g memory   # what a search holds (about 30 min)
 ```
@@ -233,8 +234,7 @@ MEMORY_TEST=1 npx playwright test -g memory   # what a search holds (about 30 mi
 `test:unit` checks that a folder with more pictures than the preview
 cache keeps (300) draws each preview once: SVAR draws every card, so the
 cache keeps all of the open folder's previews and drops only other
-folders'. It also checks that the re-seal bar shows one line, such as
-"Re-sealed 2 of 200 files in /docs", however many files wait.
+folders'.
 
 `test:parity` runs the app's models module in Node and checks its token
 ids, and its vectors to cosine 0.999, against
@@ -249,8 +249,8 @@ index is sealed, and turn indexing off as the owner.
 
 The tests start their own `web_dev`, build the app for it, and drive it in
 headless Chromium: two users enroll, upload and download (one file large
-enough for object storage), share with a fingerprint, trust, revoke and
-re-seal; one user invites another, who enrolls from the link; a public
+enough for object storage), share with a fingerprint, trust and
+revoke; one user invites another, who enrolls from the link; a public
 link opens its folder in a fresh browser, then stops working once another
 writer revokes it. They also check that the page raises no CSP violation and refuses
 to run in a frame. `web_dev` issues new invitations for users who enroll

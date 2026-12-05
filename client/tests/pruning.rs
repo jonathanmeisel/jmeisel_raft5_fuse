@@ -366,7 +366,7 @@ fn an_unshared_folder_whose_prune_stops_part_way_is_finished_later() {
         }
     };
     settle(&|left| left.iter().all(|i| *i == shared));
-    // The stopped prune's claim runs out (after ten minutes; here, it is
+    // The stopped prune's claim runs out (after two minutes; here, it is
     // released), and the folder is finished too.
     rt.block_on(tester.remote().claim_prune(shared, gone, true))
         .unwrap();
@@ -378,5 +378,75 @@ fn an_unshared_folder_whose_prune_stops_part_way_is_finished_later() {
             rt.block_on(tester.read(f, 0, 100)).unwrap(),
             name.as_bytes()
         );
+    }
+}
+
+#[test]
+fn a_pruner_that_stops_gives_its_claim_up() {
+    use std::time::Duration;
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    backend.enrol("mallory");
+    let rt = &backend.runtime;
+    let tester = vault(&backend, TESTER);
+    let v = rt
+        .block_on(tester.create_volume(OsStr::new("v"), 0o755))
+        .unwrap()
+        .ino;
+    let shared = rt
+        .block_on(tester.mkdir(v, OsStr::new("shared"), 0o755))
+        .unwrap()
+        .ino;
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let f = rt
+            .block_on(tester.create(shared, OsStr::new(name), 0o644))
+            .unwrap()
+            .ino;
+        rt.block_on(tester.write(f, 0, name.as_bytes())).unwrap();
+    }
+    rt.block_on(tester.grant(shared, "mallory", false, OsStr::new("shared")))
+        .unwrap();
+    rt.block_on(tester.revoke(shared, "mallory")).unwrap();
+
+    // A slow pruner starts on the folder, and stops part way, as a tab
+    // that closes does.
+    let slow = PrunerConfig {
+        poll: Duration::from_millis(100),
+        pace: Duration::from_secs(5),
+        ..PrunerConfig::default()
+    };
+    let _in_runtime = rt.enter();
+    let pruner = raft5fs_client::pruner::spawn(vault(&backend, TESTER), slow);
+    let claimed = |ino| {
+        rt.block_on(tester.remote().list_unpruned())
+            .unwrap()
+            .into_iter()
+            .find(|u| u.ino == ino)
+            .and_then(|u| u.claim)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while claimed(shared).is_none() {
+        assert!(std::time::Instant::now() < deadline, "it never claimed it");
+        rt.block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
+    }
+    rt.block_on(pruner.stop());
+    assert_eq!(claimed(shared), None, "the claim was given up");
+
+    // So another pruner takes the folder at once.
+    let other = raft5fs_client::pruner::spawn(
+        vault(&backend, TESTER),
+        PrunerConfig {
+            poll: Duration::from_millis(100),
+            pace: Duration::ZERO,
+            ..PrunerConfig::default()
+        },
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !waiting(&backend, &tester).is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "still waiting: {:?}",
+            other.status()
+        );
+        rt.block_on(async { tokio::time::sleep(Duration::from_millis(100)).await });
     }
 }

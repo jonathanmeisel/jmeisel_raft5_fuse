@@ -14,9 +14,9 @@
   import { clearRoute, readRoute } from "./lib/route.js";
 
   const IDLE_MS = 30 * 60 * 1000;
-  /// The longest that work in progress keeps an idle tab logged in. A re-seal
-  /// that keeps failing, or a video on a loop, must not keep it unlocked for
-  /// ever.
+  /// The longest that work in progress keeps an idle tab logged in. A
+  /// download that stalls, or a video on a loop, must not keep it unlocked
+  /// for ever.
   const BUSY_LIMIT_MS = 12 * 60 * 60 * 1000;
 
   let screen = $state("starting");
@@ -46,8 +46,7 @@
     me = who;
     notice = "";
     screen = "files";
-    // Ask the browser not to evict the pins, the prune queue, and any
-    // remembered account.
+    // Ask the browser not to evict the pins and any remembered account.
     try {
       await navigator.storage?.persist?.();
     } catch {}

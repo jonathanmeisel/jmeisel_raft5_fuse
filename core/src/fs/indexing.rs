@@ -4,7 +4,7 @@
 //! - Clients build each volume's index and keep it in the volume, sealed.
 //!   The servers can't read it, so they only keep claims: one indexer works
 //!   on a volume at a time, as with prunes (`fs::pruning`).
-//! - Anyone who can write a volume can claim it. Claims last `CLAIM_TTL`
+//! - Anyone who can write a volume can claim it. Claims last `INDEX_CLAIM_TTL`
 //!   unless renewed.
 //! - The owner can turn indexing off for everyone (`indexing_off` in the
 //!   volume record). Then no one can claim the volume.
@@ -13,7 +13,7 @@ use super::*;
 use crate::layout::{ROOT_INO, index_claim_key, volume_key};
 use raft5fs_proto::types::ClaimOutcome;
 
-use super::pruning::{claim, holder_of};
+use super::pruning::{INDEX_CLAIM_TTL, claim, holder_of};
 use super::volumes::{encode_volume, volume_of};
 
 impl FsCore {
@@ -53,6 +53,7 @@ impl FsCore {
             holder,
             &caller.user,
             release,
+            INDEX_CLAIM_TTL,
         )
         .await
     }

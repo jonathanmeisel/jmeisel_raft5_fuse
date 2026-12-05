@@ -10,9 +10,6 @@
 //   Each tab on an account keeps its own copy in the wasm client; every
 //   save also goes to the account's other tabs (a BroadcastChannel), so
 //   none of them saves over another's change.
-// - One tab at a time runs the background prune: the one holding the
-//   account's prune lock (a Web Lock). When it closes, the next tab takes
-//   over. Search indexing works the same way, with its own lock.
 // - Search: the embed Worker (embedWorker.js) runs the model and reads
 //   PDFs. IndexedDB's "search" store keeps the index segments this browser
 //   has read, sealed to the account by the wasm client, unless the page's
@@ -92,7 +89,7 @@ function persister(db, prefix, channel) {
       transaction.objectStore("blobs").put(bytes.slice().buffer, prefix + name);
       await done(transaction);
     } catch (e) {
-      // The page shows it: an unsaved prune queue matters.
+      // The page shows it: unsaved pins matter.
       postMessage({ event: "storage-error", message: String(e) });
     }
   };
@@ -167,13 +164,6 @@ async function recall(db) {
 
 // ------------------------------------------------------------------ tabs
 
-/// Whether this tab holds the account's prune lock: of this browser's tabs,
-/// it is the one to run the background prune.
-let prunesHere = false;
-/// Whether this browser prunes at all: the page's setting (see
-/// pruneSetting.js), which it sends after login.
-let pruneWanted = false;
-
 /// The account's channel to its other tabs, opened before its blobs are
 /// read, so no save made meanwhile is missed: saves that arrive before
 /// the session exists wait in `early`.
@@ -187,20 +177,13 @@ function openChannel(user) {
   return { channel, early };
 }
 
-/// Once the session exists: applies the saves that arrived first, gives
-/// search its tools, and waits for the account's prune lock, to run the
-/// background prune while it holds it (until the Worker ends). Native
-/// devices index for search; the browser only reads the index.
+/// Once the session exists: applies the saves that arrived first, and
+/// gives search its tools. Native devices index for search and re-seal
+/// after a revoke; the browser does neither.
 function joined(user, { early }) {
   for (const [name, bytes] of early.splice(0)) fs.storeUpdated(name, bytes);
   searchPrefix = `${config.fsId}/${user}/`;
   fs.setSearchTools({ embed, cacheGet, cachePut, cacheKeep, clip: clipQuery, label });
-  navigator.locks.request(`raft5fs:${config.fsId}:${user}:prune`, () => {
-    if (!fs) return null;
-    prunesHere = true;
-    if (pruneWanted) fs.resumePruning();
-    return new Promise(() => {});
-  });
 }
 
 // ----------------------------------------------------------------- search
@@ -555,9 +538,8 @@ const methods = {
   },
 
   /// Opens public link `link` on the filesystem it is for, as its
-  /// visitor. Nothing is stored in this browser (no pins, no prune queue,
-  /// no remembered login), and nothing is pruned. Gives the shared
-  /// folder's name.
+  /// visitor. Nothing is stored in this browser (no pins, no remembered
+  /// login). Gives the shared folder's name.
   async visit(link) {
     const dead = () => Object.assign(new Error("This link no longer works."), { code: "ELINK" });
     let fsId;
@@ -845,19 +827,6 @@ const methods = {
   createLink: (path, label, expires) => session().createLink(path, label, expires ?? undefined),
   listLinks: () => session().listLinks(),
   revokeLink: (user) => session().revokeLink(user),
-  pruneStatus: () => session().pruneStatus(),
-  pruneEstimate: (path) => session().pruneEstimate(path),
-  /// Turns this browser's background prune on or off; it runs in the tab
-  /// that holds the prune lock.
-  setPruneHere(on) {
-    pruneWanted = on;
-    if (!prunesHere) return;
-    if (on) session().resumePruning();
-    else session().pausePruning();
-  },
-  /// "off" in this browser, "running" in this tab, or "elsewhere": in
-  /// another of this browser's tabs.
-  pruning: () => (!pruneWanted ? "off" : prunesHere ? "running" : "elsewhere"),
 
   searchLoad: (path, download) => session().searchLoad(path, download ?? undefined),
   searchSize: (path) => session().searchSize(path),

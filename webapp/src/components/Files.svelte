@@ -11,7 +11,6 @@
   import ShareDialog from "./ShareDialog.svelte";
   import SharedWith from "./SharedWith.svelte";
   import Pending from "./Pending.svelte";
-  import PruneBar from "./PruneBar.svelte";
   import Viewer from "./Viewer.svelte";
   import UsersDialog from "./UsersDialog.svelte";
   import AccountMenu from "./AccountMenu.svelte";
@@ -32,7 +31,6 @@
   import { saveBlob, saveStream } from "../lib/downloads.js";
   import { pathHash, readRoute } from "../lib/route.js";
   import { fileIcon } from "../lib/sharedIcons.js";
-  import { pruneHere, setPruneHere } from "../lib/pruneSetting.js";
   import * as searchSetting from "../lib/searchSetting.js";
   import { treeFromEntries, treeFromPicker, uploadTree } from "../lib/folders.js";
 
@@ -80,20 +78,16 @@
   let nextTransfer = 1;
   let dialog = $state(null);
   let pendingCount = $state(0);
-  /// Whether this browser re-seals in the background (account menu).
-  let reseal = $state(pruneHere());
   /// Whether this browser keeps what it has read of indexes (account menu;
   /// see searchSetting.js).
   let keepSearch = $state(searchSetting.keepSearch());
-  /// Whether this tab is re-sealing now, and video or audio is playing.
-  let pruning = false;
+  /// Whether video or audio is playing.
   let playing = false;
 
   /// Whether work is in progress that an idle logout would kill: a transfer,
-  /// a stream the browser is reading (a download, say), playing media, or a
-  /// re-seal.
+  /// a stream the browser is reading (a download, say), or playing media.
   export function busy() {
-    return transfers.length > 0 || streaming.reading() || playing || pruning;
+    return transfers.length > 0 || streaming.reading() || playing;
   }
   /// What this account may do (see the wasm `account`).
   let account = $state({ caps: ["volumes"], kind: "person" });
@@ -179,7 +173,6 @@
       initial = [];
     }
     if (visitor) return;
-    fs.setPruneHere(reseal).catch(() => {});
     fs.setKeepSearch(keepSearch).catch(() => {});
     refreshPending();
     refreshOffers();
@@ -960,8 +953,7 @@
     ];
   }
 
-  // Closing the tab now would lose an upload. A prune isn't lost: any
-  // device that can write the folder finishes it.
+  // Closing the tab now would lose an upload.
   function beforeUnload(event) {
     if (transfers.some((t) => t.kind === "up")) {
       event.preventDefault();
@@ -977,7 +969,6 @@
     ...(account.caps.includes("admin") ? [{ id: "users", text: "Users", icon: "wxi-account" }] : []),
     ...(account.caps.includes("links") ? [{ id: "links", text: "Public links", icon: "wxi-link" }] : []),
     { id: "fingerprint", text: "My safety code", icon: "wxi-information-outline" },
-    { id: "reseal", text: "Re-seal on this device", icon: reseal ? "wxi-check" : "wxi-empty" },
     { id: "keep-search", text: "Keep search data on this device", icon: keepSearch ? "wxi-check" : "wxi-empty" },
     { id: "logout", text: "Log out", icon: "wxi-external", separator: true },
   ]);
@@ -998,11 +989,7 @@
   }
 
   function chose(id) {
-    if (id === "reseal") {
-      reseal = !reseal;
-      setPruneHere(reseal);
-      fs.setPruneHere(reseal).catch(() => {});
-    } else if (id === "keep-search") {
+    if (id === "keep-search") {
       keepSearch = !keepSearch;
       searchSetting.setKeepSearch(keepSearch);
       fs.setKeepSearch(keepSearch).catch(() => {});
@@ -1102,14 +1089,6 @@
         Download this folder as a ZIP
       </button>
     </div>
-  {/if}
-
-  {#if !visitor}
-    <PruneBar
-      {fs}
-      me={me.user}
-      onrunning={(running) => (pruning = running)}
-    />
   {/if}
 
   {#each transfers as t}

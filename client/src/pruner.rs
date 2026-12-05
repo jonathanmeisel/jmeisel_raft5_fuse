@@ -7,7 +7,8 @@
 //!   tree can finish its prune, not only the one that revoked.
 //! - Before it prunes a node, a pruner claims it for a while, and renews the
 //!   claim as it goes, so that two pruners don't do the same work. A claim
-//!   someone else holds is left alone.
+//!   someone else holds is left alone. A pruner that stops gives its claim
+//!   up (`Pruner::stop`), so another can go on at once.
 //! - Each node is pruned completely (`Vault::prune_tree`). If a prune skips
 //!   something, the node stays listed, and this pruner tries it again later,
 //!   after a wait that doubles each time.
@@ -27,6 +28,7 @@ use raft5fs_proto::errno;
 use raft5fs_proto::types::{FsError, Unpruned};
 use tokio::sync::Notify;
 
+use crate::remote::Remote;
 use crate::rt::{self, AbortHandle};
 use crate::vault::{PruneStats, Vault};
 
@@ -43,7 +45,7 @@ pub struct PrunerConfig {
     pub backoff: Duration,
     pub max_backoff: Duration,
     /// How often a claim is renewed while its prune runs. Well inside the
-    /// servers' claim time (ten minutes).
+    /// servers' claim time (two minutes).
     pub renew: Duration,
 }
 
@@ -54,7 +56,7 @@ impl Default for PrunerConfig {
             pace: Duration::from_millis(20),
             backoff: Duration::from_secs(30),
             max_backoff: Duration::from_secs(3600),
-            renew: Duration::from_secs(180),
+            renew: Duration::from_secs(30),
         }
     }
 }
@@ -142,11 +144,14 @@ pub struct PruneStatus {
     pub error: Option<String>,
 }
 
-/// A pruner running in the background: dropping it stops it.
+/// A pruner running in the background. Dropping it stops it, but leaves
+/// its claim to run out: `stop` gives the claim up too.
 pub struct Pruner {
     handle: AbortHandle,
     kick: Arc<Notify>,
     status: Arc<Mutex<PruneStatus>>,
+    remote: Arc<Remote>,
+    holder: [u8; 16],
 }
 
 impl Pruner {
@@ -157,6 +162,17 @@ impl Pruner {
 
     pub fn status(&self) -> PruneStatus {
         self.status.lock().unwrap().clone()
+    }
+
+    /// Stops it, and gives up its claim of the node it was pruning, if
+    /// any, so that another pruner needn't wait for the claim to run out.
+    /// What it was pruning stays listed.
+    pub async fn stop(self) {
+        self.handle.abort();
+        let current = self.status.lock().unwrap().current.as_ref().map(|c| c.0);
+        if let Some(ino) = current {
+            let _ = self.remote.claim_prune(ino, self.holder, true).await;
+        }
     }
 }
 
@@ -173,11 +189,21 @@ impl Drop for Pruner {
 pub fn spawn(vault: Vault, config: PrunerConfig) -> Pruner {
     let kick = Arc::new(Notify::new());
     let status = Arc::new(Mutex::new(PruneStatus::default()));
-    let handle = rt::spawn(run(vault, config, Arc::clone(&kick), Arc::clone(&status)));
+    let remote = Arc::clone(vault.remote());
+    let holder = new_holder();
+    let handle = rt::spawn(run(
+        vault,
+        config,
+        holder,
+        Arc::clone(&kick),
+        Arc::clone(&status),
+    ));
     Pruner {
         handle,
         kick,
         status,
+        remote,
+        holder,
     }
 }
 
@@ -197,10 +223,10 @@ async fn rest(duration: Duration, kick: &Notify) {
 async fn run(
     vault: Vault,
     config: PrunerConfig,
+    holder: [u8; 16],
     kick: Arc<Notify>,
     status: Arc<Mutex<PruneStatus>>,
 ) {
-    let holder = new_holder();
     let mut retry: HashMap<u64, (Instant, Duration)> = HashMap::new();
     let mut list_wait = config.backoff;
     loop {

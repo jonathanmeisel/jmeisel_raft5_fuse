@@ -1,8 +1,8 @@
 <script>
   // The public links this account made: their folder, when they expire,
   // the link itself (while this account can still change the folder), and
-  // revoking. Revoking re-seals the folder, as for a person, and queues it
-  // for pruning.
+  // revoking. Revoking gives the folder a new key, as for a person; a
+  // native device re-seals what was there before.
   import Dialog from "./Dialog.svelte";
   import LinkField from "./LinkField.svelte";
 

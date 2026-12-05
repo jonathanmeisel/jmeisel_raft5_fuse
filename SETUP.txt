@@ -561,6 +561,22 @@ you are doing; or prune in the foreground:
 A prune re-seals all of it, so a big tree takes as long as uploading it
 again. `revoke --no-prune` queues nothing.
 
+The web app revokes but doesn't re-seal, as it doesn't index for search:
+a native device that can write the folder does (a mount, or raft5fs
+prune). If nobody who can write it runs one, what was there before stays
+under the old keys. Whoever re-seals a folder claims it on the servers,
+so others leave it alone; the claim lasts two minutes unless renewed, and
+a mount that stops gives it up. To see one file's or folder's keys:
+
+  raft5fs keys photos/2024       its key version; whether it keeps older
+                                 ones, so waits to be re-sealed, and who
+                                 claims that; whether its folder's key
+                                 has moved on; who it is shared with
+  raft5fs keys photos --deep     also count what below it is still under
+                                 old keys (as prune --dry-run does)
+
+It shows versions and names only, never a key.
+
 7.3 Whose key?
 
 Sharing with bob seals the directory's key to bob's public key, and only

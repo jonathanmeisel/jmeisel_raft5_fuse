@@ -18,7 +18,6 @@
   /// This account's own links, by name, for their expiry.
   let mine = $state(new Map());
   const isLink = (user) => user.startsWith("link-");
-  const WARN_BYTES = 1 << 30;
 
   let grantees = $state(null);
   /// Who owns the folder, if it is a top-level one.
@@ -44,18 +43,9 @@
   }
   load();
 
-  // Asks at once. The size to re-encrypt takes a walk of the whole folder,
-  // so it shows when it is ready; revoking needn't wait for it.
   function ask(user) {
     error = "";
-    const asking = { user, estimate: null };
-    confirming = asking;
-    fs.pruneEstimate(path).then(
-      (estimate) => {
-        if (confirming?.user === asking.user) confirming = { ...confirming, estimate };
-      },
-      () => {},
-    );
+    confirming = { user };
   }
 
   async function revoke() {
@@ -78,8 +68,6 @@
   /// A folder as people know it: its path without the leading slash.
   const folder = (via) => via.replace(/^\//, "");
 
-  const size = (bytes) =>
-    bytes >= 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} GB` : `${Math.ceil(bytes / (1 << 20))} MB`;
 </script>
 
 <Dialog title={`Shared with: ${path}`} {onclose}>
@@ -91,23 +79,12 @@
     {:else}
       <p>Revoke <strong>{confirming.user}</strong>'s share of {path}?</p>
     {/if}
-    <p class="note">
-      This will attempt to re-encrypt all files previously visible to
-      {isLink(confirming.user) ? "the link" : confirming.user} while the tab stays open, around
-      {confirming.estimate ? size(confirming.estimate.bytes) : "…"}
-    </p>
-    {#if confirming.estimate && confirming.estimate.bytes > WARN_BYTES}
-      <p class="error">
-        That's a lot for a browser. Keep this tab open until it finishes, or let a desktop
-        client do it (<code>raft5fs prune</code>).
-      </p>
-    {/if}
     <p>
       <button class="danger" onclick={revoke} disabled={busy}>{busy ? "Revoking…" : "Revoke"}</button>
       <button onclick={() => (confirming = null)}>Cancel</button>
     </p>
   {:else}
-    {#if revoked}<p class="note">Revoked {revoked}; re-sealing runs in the background.</p>{/if}
+    {#if revoked}<p class="note">Revoked {revoked}.</p>{/if}
     {#if grantees.length === 0}
       <p>Not shared with anyone.</p>
     {:else}

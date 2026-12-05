@@ -26,7 +26,6 @@ use std::sync::Arc;
 
 use futures_util::future::join_all;
 use js_sys::{Function, Promise, Uint8Array};
-use raft5fs_client::pruner::{self, Pruner, PrunerConfig};
 use raft5fs_client::remote::{ClientTlsConfig, Credentials, Remote, UnlockKeys};
 use raft5fs_client::session::{Session, SessionConfig};
 use raft5fs_client::sharing::{NodeSharing, sharing_of};
@@ -199,8 +198,8 @@ fn dead_link() -> JsValue {
 }
 
 /// Opens public link `link`: logs in as the link's account. Nothing is kept
-/// in the browser: `persist` should do nothing, and the app starts no
-/// prune. The secret is random, so its key stretching is minimal.
+/// in the browser: `persist` should do nothing. The secret is random, so
+/// its key stretching is minimal.
 #[wasm_bindgen]
 pub async fn visit(config: JsValue, link: String, persist: Function) -> Result<Fs, JsValue> {
     let config = Config::parse(config)?;
@@ -388,15 +387,10 @@ async fn open(
             ),
         ));
     }
-    // The app starts the background prune (`resumePruning`) once this tab
-    // is the one to run it.
     Ok(Fs(Rc::new(Inner {
         session,
         fs_id: config.fs_id.clone(),
         store: browser,
-        pruner: RefCell::new(None),
-        unpruned: RefCell::new(None),
-        prune_paths: RefCell::new(HashMap::new()),
         handles: RefCell::new(HashMap::new()),
         next_handle: Cell::new(1),
         sharing: RefCell::new(HashMap::new()),
@@ -416,13 +410,6 @@ struct Inner {
     fs_id: String,
     /// This tab's copy of the account's pins.
     store: Arc<BrowserStore>,
-    /// The background prune of what the servers list, while it runs here.
-    pruner: RefCell<Option<Pruner>>,
-    /// What waits for a prune, as the servers last said, and when, for a
-    /// tab that doesn't prune (see `Fs::prune_status`).
-    unpruned: RefCell<Option<(f64, Vec<raft5fs_proto::types::Unpruned>)>>,
-    /// Where each node waiting for a prune is, as `locate` found it.
-    prune_paths: RefCell<HashMap<u64, String>>,
     /// Open files: handle to inode. Inodes don't fit in a JavaScript
     /// number (snapshots' are above 2^63), so the app gets small handles.
     handles: RefCell<HashMap<u32, u64>>,
@@ -889,63 +876,6 @@ impl Inner {
             return Ok(attr);
         }
         self.session.resolve(path.as_bytes()).await
-    }
-
-    fn start_pruner(&self) -> Result<(), FsError> {
-        let vault = Vault::new(Arc::clone(self.vault().remote()))?
-            .with_known_keys(self.vault().known_keys().duplicate());
-        // Dropping the one before stops it.
-        self.pruner
-            .replace(Some(pruner::spawn(vault, PrunerConfig::default())));
-        Ok(())
-    }
-
-    fn stop_pruner(&self) {
-        drop(self.pruner.take());
-    }
-
-    /// After a revoke: the pruner here looks for it now, and a tab that
-    /// doesn't prune asks the servers again.
-    fn revoked(&self) {
-        self.sharing_changed();
-        self.unpruned.replace(None);
-        if let Some(pruner) = &*self.pruner.borrow() {
-            pruner.kick();
-        }
-    }
-
-    /// What waits for a prune, as the servers say, asked at most once a
-    /// minute. Empty if they can't say.
-    async fn unpruned_now(&self) -> Vec<raft5fs_proto::types::Unpruned> {
-        const EVERY_MS: f64 = 60_000.0;
-        let now = js_sys::Date::now();
-        if let Some((at, known)) = &*self.unpruned.borrow()
-            && now - at < EVERY_MS
-        {
-            return known.clone();
-        }
-        let listed = self
-            .vault()
-            .remote()
-            .list_unpruned()
-            .await
-            .unwrap_or_default();
-        self.unpruned.replace(Some((now, listed.clone())));
-        listed
-    }
-
-    /// Where node `ino` is, for people, found once.
-    async fn prune_path(&self, ino: u64) -> String {
-        let known = self.prune_paths.borrow().get(&ino).cloned();
-        if let Some(path) = known {
-            return path;
-        }
-        let path = match self.session.locate(ino).await {
-            Ok(Some(path)) => path,
-            _ => "a folder you can't open".to_string(),
-        };
-        self.prune_paths.borrow_mut().insert(ino, path.clone());
-        path
     }
 
     fn inode(&self, handle: u32) -> Result<u64, FsError> {
@@ -1542,14 +1472,15 @@ impl Fs {
     }
 
     /// Revokes `user`'s share of directory `path`. Until it is pruned, what
-    /// was written there before is still sealed under keys `user` had: any
-    /// client that can write it prunes it in the background.
+    /// was written there before is still sealed under keys `user` had: a
+    /// native client that can write it prunes it (`raft5fs prune`, or a
+    /// mount in the background). Browsers don't.
     pub fn revoke(&self, path: String, user: String) -> Promise {
         let inner = Rc::clone(&self.0);
         promise(async move {
             let ino = inner.resolve(&path).await?.ino;
             inner.vault().revoke(ino, &user).await?;
-            inner.revoked();
+            inner.sharing_changed();
             Ok(())
         })
     }
@@ -2029,7 +1960,7 @@ impl Fs {
                 .find(|(link, _)| link.user == user)
                 .ok_or_else(|| FsError::new(errno::ENOENT, "there's no such link"))?;
             inner.vault().revoke(link.info.folder, &user).await?;
-            inner.revoked();
+            inner.sharing_changed();
             Ok(())
         })
     }
@@ -2236,97 +2167,12 @@ impl Fs {
     }
 
     /// After a real restore: forgets the key versions and pin counter that
-    /// this browser remembers. The app reloads after this, because the
-    /// background prune has its own view of them.
+    /// this browser remembers. The app reloads after this, so nothing goes
+    /// on with the old view of them.
     #[wasm_bindgen(js_name = resetVersions)]
     pub fn reset_versions(&self) -> Promise {
         let inner = Rc::clone(&self.0);
         promise(async move { inner.vault().reset_versions().await })
-    }
-
-    /// What waits for a prune that this account can write, as
-    /// `[{path, state, by, detail}]`:
-    ///
-    /// - `state`: "pruning", "waiting", or "incomplete" (tried here, and
-    ///   to be tried again; `detail` says why).
-    /// - `by`: who prunes it: null for this tab, else the account holding
-    ///   the claim (this account's own name for another of its devices).
-    /// - `detail`: how far this tab's prune got, or why it stopped.
-    ///
-    /// From this tab's pruner when it runs here; else from the servers,
-    /// asked at most once a minute.
-    #[wasm_bindgen(js_name = pruneStatus)]
-    pub fn prune_status(&self) -> Promise {
-        #[derive(Serialize)]
-        struct Waiting {
-            path: String,
-            state: &'static str,
-            by: Option<String>,
-            detail: Option<String>,
-        }
-        let inner = Rc::clone(&self.0);
-        promise(async move {
-            let here = inner.pruner.borrow().as_ref().map(Pruner::status);
-            let (waiting, current, incomplete) = match here {
-                Some(s) => (s.waiting, s.current, s.incomplete),
-                None => (inner.unpruned_now().await, None, HashMap::new()),
-            };
-            let mut out = Vec::with_capacity(waiting.len());
-            for node in waiting {
-                let path = inner.prune_path(node.ino).await;
-                let mine = current.as_ref().filter(|(ino, _)| *ino == node.ino);
-                out.push(match (mine, &node.claim, incomplete.get(&node.ino)) {
-                    (Some((_, how)), _, _) => Waiting {
-                        path,
-                        state: "pruning",
-                        by: None,
-                        detail: Some(how.clone()),
-                    },
-                    (None, Some(claim), _) => Waiting {
-                        path,
-                        state: "pruning",
-                        by: Some(claim.user.clone()),
-                        detail: None,
-                    },
-                    (None, None, Some(why)) => Waiting {
-                        path,
-                        state: "incomplete",
-                        by: None,
-                        detail: Some(why.clone()),
-                    },
-                    (None, None, None) => Waiting {
-                        path,
-                        state: "waiting",
-                        by: None,
-                        detail: None,
-                    },
-                });
-            }
-            Ok(out)
-        })
-    }
-
-    /// How much a prune of directory `path` would re-seal now: a walk that
-    /// changes nothing.
-    #[wasm_bindgen(js_name = pruneEstimate)]
-    pub fn prune_estimate(&self, path: String) -> Promise {
-        let inner = Rc::clone(&self.0);
-        promise(async move {
-            #[derive(Serialize)]
-            struct Estimate {
-                nodes: usize,
-                chunks: usize,
-                bytes: f64,
-            }
-            let ino = inner.resolve(&path).await?.ino;
-            let stats = inner.vault().prune_tree(ino, true).await;
-            let chunk = inner.vault().remote().chunk_size();
-            Ok(Estimate {
-                nodes: stats.nodes,
-                chunks: stats.chunks,
-                bytes: stats.chunks as f64 * chunk as f64,
-            })
-        })
     }
 
     /// Takes another tab's save of blob `name` (see `store`).
@@ -2335,30 +2181,11 @@ impl Fs {
         self.0.store.refresh(&name, &data);
     }
 
-    /// Stops the background prune here; what it was doing stays listed,
-    /// for any other pruner.
-    #[wasm_bindgen(js_name = pausePruning)]
-    pub fn pause_pruning(&self) {
-        self.0.stop_pruner();
-    }
-
-    #[wasm_bindgen(js_name = resumePruning)]
-    pub fn resume_pruning(&self) -> Result<(), JsValue> {
-        self.0.start_pruner().map_err(fs_failure)
-    }
-
-    /// Whether the background prune runs.
-    #[wasm_bindgen(getter)]
-    pub fn pruning(&self) -> bool {
-        self.0.pruner.borrow().is_some()
-    }
-
     /// Stores everything buffered and stops background work, before the
     /// app ends the Worker.
     pub fn logout(&self) -> Promise {
         let inner = Rc::clone(&self.0);
         promise(async move {
-            inner.stop_pruner();
             inner.handles.borrow_mut().clear();
             inner.session.shutdown().await;
             Ok(())

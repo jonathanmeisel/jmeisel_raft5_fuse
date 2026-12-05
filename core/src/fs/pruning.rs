@@ -9,9 +9,11 @@
 //! - A prune rotates a folder's stale children (which gives them older
 //!   versions) before it cuts the folder's own, so every node still sealed
 //!   under a revoked key has itself or a folder above it in the index.
-//! - A pruner claims a node for `CLAIM_TTL`, and renews the claim while it
-//!   works, so that two pruners don't do the same work. Two at once would
-//!   still be safe: the server refuses a cut that would lose data.
+//! - A pruner claims a node for `PRUNE_CLAIM_TTL`, and renews the claim
+//!   while it works, so that two pruners don't do the same work. Two at
+//!   once would still be safe: the server refuses a cut that would lose
+//!   data. The claim is short, so a pruner that stops without giving it up
+//!   (a closed browser tab) holds the node up only briefly.
 //! - Key records from before the index are added once, by the server that
 //!   measures usage (`index_unpruned`).
 
@@ -26,7 +28,9 @@ use raft5fs_proto::clock;
 use raft5fs_proto::types::{ClaimOutcome, PruneClaim, Unpruned};
 
 /// How long a claim on a prune lasts unless renewed.
-pub const CLAIM_TTL: Duration = Duration::from_secs(600);
+pub const PRUNE_CLAIM_TTL: Duration = Duration::from_secs(120);
+/// How long a claim on indexing a volume lasts unless renewed.
+pub const INDEX_CLAIM_TTL: Duration = Duration::from_secs(600);
 
 /// The most index rows one listing looks at, and the most it returns.
 const SCAN_LIMIT: usize = 5000;
@@ -63,8 +67,8 @@ pub(super) fn holder_of(holder: &[u8]) -> Result<[u8; 16], FsError> {
         .map_err(|_| FsError::new(errno::EINVAL, "a claim's holder is named with 16 bytes"))
 }
 
-/// Takes the claim under `key` for `holder` (as `user`) for `CLAIM_TTL`,
-/// renews `holder`'s claim, or with `release` gives it up. A claim that
+/// Takes the claim under `key` for `holder` (as `user`) for `ttl`, renews
+/// `holder`'s claim, or with `release` gives it up. A claim that
 /// someone else holds and that hasn't run out stands. Prunes and search
 /// indexing both claim this way.
 pub(super) async fn claim(
@@ -73,6 +77,7 @@ pub(super) async fn claim(
     holder: [u8; 16],
     user: &str,
     release: bool,
+    ttl: Duration,
 ) -> Result<ClaimOutcome, FsError> {
     let outcome = run_txn(client, move |txn| {
         let key = key.clone();
@@ -98,7 +103,7 @@ pub(super) async fn claim(
                     }
                 }
                 _ => {
-                    let expires_ms = now + CLAIM_TTL.as_millis() as u64;
+                    let expires_ms = now + ttl.as_millis() as u64;
                     txn.write(&key, Some(&encode_claim(&holder, expires_ms, user)))
                         .await?;
                     ClaimOutcome {
@@ -192,7 +197,8 @@ impl FsCore {
     }
 
     /// Claims the prune of `ino` for `holder` (as `caller`) for
-    /// `CLAIM_TTL`, renews `holder`'s claim, or with `release` gives it up.
+    /// `PRUNE_CLAIM_TTL`, renews `holder`'s claim, or with `release` gives
+    /// it up.
     /// A claim that someone else holds and that hasn't run out stands.
     pub async fn claim_prune(
         &self,
@@ -210,6 +216,7 @@ impl FsCore {
             holder,
             &caller.user,
             release,
+            PRUNE_CLAIM_TTL,
         )
         .await
     }

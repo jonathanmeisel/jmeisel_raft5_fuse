@@ -32,7 +32,7 @@ pub struct PruneArgs {
     pub status: bool,
 }
 
-fn report(what: &str, stats: &PruneStats, dry_run: bool) {
+pub(super) fn report(what: &str, stats: &PruneStats, dry_run: bool) {
     if dry_run {
         println!(
             "{what} (dry run): {} nodes; would re-seal {} chunks and {} names; would rotate {} \
@@ -48,7 +48,7 @@ fn report(what: &str, stats: &PruneStats, dry_run: bool) {
 }
 
 /// About how long from now `ms` (milliseconds since the epoch) is.
-fn from_now(ms: u64) -> String {
+pub(super) fn from_now(ms: u64) -> String {
     let now = raft5fs_proto::clock::now_millis();
     let secs = ms.saturating_sub(now) / 1000;
     match secs {

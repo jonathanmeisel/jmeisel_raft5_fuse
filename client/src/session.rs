@@ -622,10 +622,14 @@ impl Session {
     /// Ends the session. Nothing after this can store what is still
     /// buffered, so it is stored now.
     pub async fn shutdown(&self) {
-        // Anything it was pruning stays listed, for the next pruner. A pass
-        // of the indexer cut short is finished by the next one; its claim is
-        // given up now, so that one needn't wait for it to run out.
-        drop(self.pruner.lock().unwrap().take());
+        // Anything it was pruning stays listed, for the next pruner, and a
+        // pass of the indexer cut short is finished by the next one. Their
+        // claims are given up now, so the next needn't wait for them to run
+        // out.
+        let pruner = self.pruner.lock().unwrap().take();
+        if let Some(pruner) = pruner {
+            pruner.stop().await;
+        }
         let indexer = self.indexer.lock().unwrap().take();
         if let Some(indexer) = indexer {
             indexer.stop().await;

@@ -6,6 +6,7 @@ mod account;
 mod admin;
 mod folder;
 mod history;
+mod keys;
 mod link;
 #[cfg(feature = "fuse")]
 mod mount;
@@ -161,6 +162,9 @@ pub enum Command {
     Pending,
     /// Prune old key versions: what is queued, or the given directories.
     Prune(prune::PruneArgs),
+    /// Show a file's or folder's key versions, whether it waits to be
+    /// re-sealed, and who it is shared with. Shows no key itself.
+    Keys(keys::KeysArgs),
     /// Index volumes for search now, or show how far indexing got.
     Index(search::IndexArgs),
     /// Search the volumes you can read that have an index.
@@ -197,6 +201,7 @@ pub fn run(cli: Cli) -> i32 {
         Command::ResetVersions => share::reset_versions(&cli.connect),
         Command::Pending => share::pending(&cli.connect),
         Command::Prune(args) => prune::run(&cli.connect, args),
+        Command::Keys(args) => keys::run(&cli.connect, args),
         Command::Index(args) => search::index(&cli.connect, args),
         Command::Search(args) => search::search(&cli.connect, args),
         Command::Profile(command) => profile::run(command),
