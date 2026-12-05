@@ -776,14 +776,43 @@ const methods = {
     return found?.kind === "image" ? new Blob([bytes], { type: found.mime }) : null;
   },
 
-  /// The start of text file `path`, up to `max` bytes: {text, truncated},
-  /// or null if it isn't text.
+  /// The start of text file `path`, up to `max` bytes, or null if it isn't
+  /// text: {text, truncated, version}. `version` is what `saveText` needs
+  /// to write it back as it was, and to see if it changed meanwhile:
+  /// {size, modified, bom, crlf, exact}. `exact` says the text decodes
+  /// without loss, so writing it back loses no bytes.
   async readText(path, max) {
+    const { size, modified } = await session().stat(path);
     const bytes = await readHead(path, max + 1);
     const truncated = bytes.length > max;
-    const text = asText(truncated ? bytes.subarray(0, max) : bytes);
-    return text === null ? null : { text, truncated };
+    const head = truncated ? bytes.subarray(0, max) : bytes;
+    const text = asText(head);
+    if (text === null) return null;
+    const bom = head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf;
+    // Windows line ends, if every line ends so: a text box gives "\n".
+    const crlf = text.includes("\r\n") && !/(^|[^\r])\n/.test(text);
+    const exact = !text.includes("\uFFFD");
+    return { text, truncated, version: { size, modified, bom, crlf, exact } };
   },
+
+  /// Writes `text` over text file `path`, with the byte order mark and
+  /// line ends `version` (from `readText`) says it had. Unless `force`,
+  /// fails with ECHANGED if the file changed since `version`: someone
+  /// else saved it meanwhile. Gives the new version.
+  async saveText(path, text, version, force) {
+    const s = session();
+    const now = await s.stat(path);
+    if (!force && (now.size !== version.size || now.modified !== version.modified)) {
+      throw Object.assign(new Error(`${path} changed since it was opened`), { code: "ECHANGED" });
+    }
+    const body = new TextEncoder().encode(version.crlf ? text.replace(/\r?\n/g, "\r\n") : text);
+    const parts = version.bom ? [new Uint8Array([0xef, 0xbb, 0xbf]), body] : [body];
+    await methods.upload.call(this, path, new Blob(parts), true);
+    const { size, modified } = await s.stat(path);
+    return { ...version, size, modified };
+  },
+
+  canWrite: (path) => session().canWrite(path),
 
   isPinned: (user) => session().isPinned(user),
   userExists: (user) => session().userExists(user),

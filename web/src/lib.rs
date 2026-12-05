@@ -998,6 +998,20 @@ impl Fs {
         })
     }
 
+    /// Whether this account can change file `path`: not in snapshots, not
+    /// under a read-only share, and not under one from someone not trusted
+    /// yet. Answered here, as the mount answers access(2), mostly with no
+    /// server call. The server checks each write again.
+    #[wasm_bindgen(js_name = canWrite)]
+    pub fn can_write(&self, path: String) -> Promise {
+        let inner = Rc::clone(&self.0);
+        promise(async move {
+            const W_OK: u32 = 2;
+            let attr = inner.resolve(&path).await?;
+            Ok(inner.session.access(attr.ino, W_OK).await.is_ok())
+        })
+    }
+
     /// Makes directory `path`; in the root, a new volume.
     pub fn mkdir(&self, path: String) -> Promise {
         let inner = Rc::clone(&self.0);
