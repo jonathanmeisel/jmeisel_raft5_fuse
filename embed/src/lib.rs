@@ -17,6 +17,7 @@
 mod encoder;
 mod gguf;
 mod labeller;
+pub mod language;
 mod q8;
 mod text;
 mod tokenize;

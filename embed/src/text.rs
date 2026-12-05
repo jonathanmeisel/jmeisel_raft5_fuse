@@ -101,6 +101,11 @@ impl TextModel {
         })
     }
 
+    /// The model's tokenizer.
+    pub fn tokenizer(&self) -> &Tokenizer {
+        &self.tokenizer
+    }
+
     /// The token ids the model reads for `text`.
     pub fn ids(&self, text: &str) -> Vec<u32> {
         self.tokenizer.encode(text, self.most)

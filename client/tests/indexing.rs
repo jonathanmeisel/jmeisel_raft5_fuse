@@ -736,11 +736,14 @@ fn a_folder_shared_later_gets_its_index_soon() {
 
 /// An embedder for tests: each word sets one of 16 dimensions, so texts
 /// that share words are close. Fails on purpose while `broken` is set.
+/// Text with "xq" in it doesn't read as language to it.
 struct Fake {
     model: &'static str,
     /// The models it supersedes.
     replaces: &'static [&'static str],
     broken: std::sync::atomic::AtomicBool,
+    /// Every text it embedded.
+    embedded: std::sync::Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -753,6 +756,7 @@ impl Fake {
             model,
             replaces,
             broken: false.into(),
+            embedded: Default::default(),
         })
     }
 
@@ -785,12 +789,28 @@ impl Embed for Fake {
             if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("the model is broken".into());
             }
+            self.embedded.lock().unwrap().extend(texts.iter().cloned());
             Ok(texts.iter().map(|t| Self::vector(t)).collect())
         })
     }
 
     fn query<'a>(&'a self, text: &'a str) -> Boxed<'a, Result<Vec<f32>, String>> {
         Box::pin(async move { Ok(Self::vector(text)) })
+    }
+
+    fn language<'a>(&'a self, texts: Vec<(String, bool)>) -> Boxed<'a, Vec<bool>> {
+        Box::pin(async move { texts.iter().map(|(t, _)| !t.contains("xq")).collect() })
+    }
+}
+
+impl Fake {
+    /// Whether it embedded a text with `words` in it.
+    fn embedded(&self, words: &str) -> bool {
+        self.embedded
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains(words))
     }
 }
 
@@ -2360,4 +2380,128 @@ fn a_scanned_pdf_is_read_for_its_text_and_others_are_not() {
     let stats = pass_with(&backend, &tester, v, id, PassKind::Full, &tools(Some(&ocr))).unwrap();
     assert_eq!(stats.indexed, 0);
     assert_eq!(asked(&ocr), 1);
+}
+
+#[test]
+fn text_that_isnt_language_is_found_by_its_words_only() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, notes) = volume(&backend, &tester);
+    write(
+        &backend,
+        &tester,
+        notes,
+        "codes.txt",
+        b"xqone xqtwo xqthree xqfour xqfive xqsix xqseven xqeight xqnine xqten",
+    );
+    let fake = Fake::new("fake@1");
+    pass_with(
+        &backend,
+        &tester,
+        v,
+        new_id(),
+        PassKind::Auto,
+        &tools(&fake),
+    )
+    .unwrap();
+    assert!(fake.embedded("receipts for the tax return"));
+    assert!(!fake.embedded("xq"), "the codes have no vector");
+    assert_eq!(search(&backend, &tester, v, "xqfive"), ["notes/codes.txt"]);
+}
+
+/// OCR that reads a line of words and a line of noise.
+struct NoisyOcr;
+
+impl raft5fs_client::indexer::Ocr for NoisyOcr {
+    fn looks_like_text(&self, image: &[f32]) -> bool {
+        image.first().is_some_and(|x| *x > 0.5)
+    }
+
+    fn text<'a>(&'a self, _: Vec<u8>) -> Boxed<'a, Result<Option<String>, String>> {
+        Box::pin(async {
+            Ok(Some(
+                "a bill for the garden chairs and the blue table from the market\nxqa xqb xqc"
+                    .into(),
+            ))
+        })
+    }
+}
+
+#[test]
+fn noise_read_from_a_picture_is_kept_for_keywords_only() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    write(&backend, &tester, v, "receipt.jpg", b"\xFF\xD8\xFF TEXTY");
+    let fake = Fake::new("fake@1");
+    let tools = Tools {
+        extract: Arc::new(BuiltIn),
+        embed: Some(Arc::clone(&fake) as Arc<dyn Embed>),
+        image: Some(Arc::new(TextyImages)),
+        ocr: Some(Arc::new(NoisyOcr)),
+    };
+    pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &tools).unwrap();
+    assert!(
+        fake.embedded("garden chairs"),
+        "the line of words has a vector"
+    );
+    assert!(!fake.embedded("xq"), "the noise has none");
+    assert_eq!(search(&backend, &tester, v, "xqb"), ["receipt.jpg"]);
+    assert!(
+        row_of(&backend, &tester, v, "receipt.jpg")
+            .meta
+            .picture_text
+    );
+}
+
+/// Reads files as reader 5 did, before the language check.
+struct Reader5;
+
+impl raft5fs_client::indexer::Extract for Reader5 {
+    fn extract<'a>(
+        &'a self,
+        name: &'a str,
+        format: raft5fs_search::extract::Format,
+        got: raft5fs_search::extract::Input,
+    ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
+        Box::pin(async move {
+            let mut got = BuiltIn.extract(name, format, got).await?;
+            got.extra.reader = 5;
+            Some(got)
+        })
+    }
+}
+
+#[test]
+fn text_embedded_before_the_language_check_is_read_again() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    let fake = Fake::new("fake@1");
+    let old = Tools {
+        extract: Arc::new(Reader5),
+        ..tools(&fake)
+    };
+    pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &old).unwrap();
+    // The two files with text vectors, not the photo.
+    let stats = pass_with(
+        &backend,
+        &tester,
+        v,
+        new_id(),
+        PassKind::Full,
+        &tools(&fake),
+    )
+    .unwrap();
+    assert_eq!(stats.indexed, 2);
+    let stats = pass_with(
+        &backend,
+        &tester,
+        v,
+        new_id(),
+        PassKind::Full,
+        &tools(&fake),
+    )
+    .unwrap();
+    assert_eq!(stats.indexed, 0);
 }

@@ -210,6 +210,15 @@ pub trait Embed: MaybeSend + MaybeSync {
 
     /// One unit vector for a query, to compare with passages.
     fn query<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Vec<f32>, String>>;
+
+    /// Which of `texts` read as language to the model, so that a vector of
+    /// it means something. Each comes with whether it is source code,
+    /// which may run names together and use many symbols. A vector of text
+    /// that doesn't read as language is near every query, so such text is
+    /// found by its words only. All pass unless a model says.
+    fn language<'a>(&'a self, texts: Vec<(String, bool)>) -> BoxFuture<'a, Vec<bool>> {
+        Box::pin(async move { vec![true; texts.len()] })
+    }
 }
 
 /// Turns photos, and queries, into vectors in one space, so that a query's
@@ -264,11 +273,66 @@ pub const BEFORE_OCR: u32 = 3;
 /// text was read in its pictures (`Meta::picture_text`).
 pub const PICTURE_TEXT_FLAG: u32 = 5;
 
+/// The reader version from which only text that reads as language gets a
+/// vector (`Embed::language`). A record with text vectors from before is
+/// read again: a document, or a photo with text read from it.
+/// `embedded_as_now` says which.
+pub const LANGUAGE_CHECKED: u32 = 6;
+
 /// Whether a photo or PDF that reader version `reader` read is read again
 /// only if it looks like it holds text in pictures: read without OCR, or
 /// with OCR but before records said whether it found text.
 pub fn ocr_gated(reader: u32) -> bool {
     (BEFORE_OCR..PICTURE_TEXT_FLAG).contains(&reader)
+}
+
+/// Whether file `path` is source code (or kin, as `json`), which may run
+/// names together and use many symbols, and still read as language.
+fn is_code(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    extract::formats::row_of(&extract::formats::extension(name))
+        .is_some_and(|r| r.file_type == raft5fs_search::filter::FileType::Code)
+}
+
+/// Adds the words of `text` to `pieces`, for the keyword index only: to
+/// the last chunk, or else as chunks with no text to embed.
+fn keywords_only(pieces: &mut Vec<(Chunk, String)>, text: &str) {
+    let extra = text::chunks(text);
+    let Some((last, _)) = pieces.last_mut() else {
+        pieces.extend(extra.into_iter().map(|c| (c, String::new())));
+        return;
+    };
+    let mut terms: std::collections::BTreeMap<String, u16> = last.terms.drain(..).collect();
+    for chunk in extra {
+        last.len += chunk.len;
+        for (term, n) in chunk.terms {
+            let count = terms.entry(term).or_insert(0);
+            *count = count.saturating_add(n);
+        }
+    }
+    last.terms = terms.into_iter().collect();
+}
+
+/// Splits text read from pictures (OCR) into the lines that read as
+/// language, for its vector, and the rest, for keywords only. With no text
+/// model, all of it is kept: nothing is embedded.
+async fn sort_picture_text(embed: Option<Arc<dyn Embed>>, text: &str) -> (String, String) {
+    let Some(embed) = embed else {
+        return (text.to_string(), String::new());
+    };
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let reads = embed
+        .language(lines.iter().map(|l| (l.to_string(), false)).collect())
+        .await;
+    let (mut good, mut bad) = (Vec::new(), Vec::new());
+    for (line, reads) in lines.into_iter().zip(reads) {
+        if reads {
+            good.push(line)
+        } else {
+            bad.push(line)
+        }
+    }
+    (good.join("\n"), bad.join("\n"))
 }
 
 /// The fewest words a page of a PDF has unless it is a scan.
@@ -904,6 +968,8 @@ struct Known {
     embeddable: bool,
     /// Whether it has next to no words for its pages (`looks_scanned`).
     scanned: bool,
+    /// Whether text was read from its pictures (`Meta::picture_text`).
+    picture_text: bool,
     /// Who made it and when, and who last changed it (`Meta`), carried to
     /// the file's next record.
     added_ms: u64,
@@ -937,6 +1003,7 @@ impl Known {
             image: r.image.clone(),
             embeddable: r.embeddable,
             scanned: looks_scanned(u64::from(r.words), r.meta.pages),
+            picture_text: r.meta.picture_text,
             added_ms: r.meta.added_ms,
             added_by: r.meta.added_by.clone(),
             changed_by: r.meta.changed_by.clone(),
@@ -1250,6 +1317,17 @@ impl Pass<'_> {
         let Some(embed) = &self.tools.embed else {
             return true;
         };
+        // Text vectors from before the language check, which may be of
+        // text that isn't language: a document, or a photo with text read
+        // from it. A photo or PDF left for OCR (`before_ocr`) waits for
+        // that instead: one this indexer wrote is marked so on purpose.
+        if !before_ocr
+            && old.reader < LANGUAGE_CHECKED
+            && !old.model.is_empty()
+            && (old.kind != DocKind::Photo || old.picture_text)
+        {
+            return false;
+        }
         // Text with no vectors yet (a failed model, or a device with none),
         // or vectors from a model this one supersedes.
         !old.embeddable
@@ -1307,13 +1385,27 @@ impl Pass<'_> {
         let mut at = Vec::new();
         let mut texts = Vec::new();
         for (r, (record, chunk_texts)) in queued.iter().enumerate() {
+            let code = is_code(&record.path);
             for (c, chunk) in record.chunks.iter().enumerate() {
-                if chunk.len >= MIN_MEANING_WORDS {
+                // An empty text is for keywords only (`keywords_only`).
+                let text = &chunk_texts[c];
+                if chunk.len >= MIN_MEANING_WORDS
+                    && text::terms(text).len() >= MIN_MEANING_WORDS as usize
+                {
                     at.push((r, c));
-                    texts.push(chunk_texts[c].clone());
+                    texts.push((text.clone(), code));
                 }
             }
         }
+        // Only text that reads as language gets a vector.
+        let language = embed.language(texts.clone()).await;
+        let (at, texts): (Vec<(usize, usize)>, Vec<String>) = at
+            .into_iter()
+            .zip(texts)
+            .zip(language)
+            .filter(|(_, reads)| *reads)
+            .map(|((at, (text, _)), _)| (at, text))
+            .unzip();
         self.beat();
         let got = if self.stats.model_failed {
             Err(String::new())
@@ -1357,6 +1449,7 @@ impl Pass<'_> {
         pdf: Vec<u8>,
         got: Option<Extracted>,
         judged: &mut bool,
+        noise: &mut String,
     ) -> Option<Extracted> {
         let (words, pages) = got.as_ref().map_or((0, 0), |ex| {
             (
@@ -1379,6 +1472,8 @@ impl Pass<'_> {
             Ok(Some((text, pages))) => {
                 *judged = true;
                 self.stats.pictures_read += 1;
+                let (text, bad) = sort_picture_text(self.tools.embed.clone(), &text).await;
+                *noise = bad;
                 let mut ex = got.unwrap_or_else(|| Extracted {
                     kind: DocKind::Text,
                     text: String::new(),
@@ -1435,6 +1530,9 @@ impl Pass<'_> {
         let mut picture_text: Option<Option<String>> = None;
         // Whether a PDF was judged here for whether it is a scan.
         let mut pdf_judged = false;
+        // Text read from pictures that doesn't read as language: for the
+        // keyword index only.
+        let mut noise = String::new();
         let (format, got) = match read_detected(self.vault, ino, attr.size, &name, &*extract).await
         {
             Ok(r) => r,
@@ -1499,7 +1597,7 @@ impl Pass<'_> {
                 .then(|| got.bytes().to_vec());
                 let ex = extract.extract(&name, format, got).await;
                 match pdf {
-                    Some(pdf) => self.with_scan(pdf, ex, &mut pdf_judged).await,
+                    Some(pdf) => self.with_scan(pdf, ex, &mut pdf_judged, &mut noise).await,
                     None => ex,
                 }
             }
@@ -1509,18 +1607,20 @@ impl Pass<'_> {
             reader: extract::READER,
             ..Extra::default()
         };
+        if let (Some(_), Some(Some(t))) = (&extracted, &picture_text) {
+            let (good, bad) = sort_picture_text(self.tools.embed.clone(), t).await;
+            picture_text = Some(Some(good));
+            noise = bad;
+        }
         let (kind, pieces, mut extra, thumb) = match extracted {
             Some(mut ex) => {
                 if let Some(Some(t)) = &picture_text {
                     ex.text = format!("{}\n\n{PICTURE_TEXT}\n{t}", ex.text.trim_end());
                     ex.extra.meta.picture_text = true;
                 }
-                (
-                    ex.kind,
-                    text::chunks_with_text(&ex.text),
-                    ex.extra,
-                    ex.thumb,
-                )
+                let mut pieces = text::chunks_with_text(&ex.text);
+                keywords_only(&mut pieces, &noise);
+                (ex.kind, pieces, ex.extra, ex.thumb)
             }
             // A format with text, which this device can't read.
             None if reads == Reads::Nothing && format != Format::Other => {

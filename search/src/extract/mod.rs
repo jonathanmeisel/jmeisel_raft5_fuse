@@ -89,7 +89,10 @@ pub const THUMB_PX: u32 = 256;
 /// - 5: formats found from a file's first bytes (`sniff`), for files
 ///   whose names say nothing this reads; GIF, BMP and RAW photos; and
 ///   whether text was read in a picture (`Meta::picture_text`).
-pub const READER: u32 = 5;
+/// - 6: only text that reads as language gets a vector, and text read from
+///   pictures that doesn't is kept for keywords only (the indexer's
+///   language check, in raft5fs-client).
+pub const READER: u32 = 6;
 
 /// The reader version at which the reader of `format` last found more in
 /// a file (`Reader::version`). A file whose record has an older one is

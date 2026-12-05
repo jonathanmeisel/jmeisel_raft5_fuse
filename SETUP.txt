@@ -1443,6 +1443,18 @@ same way, so that their details can say "ocr text".) raft5fs index
 leave it to other devices (a slow machine), give raft5fs index --no-ocr,
 or set RAFT5FS_OCR=off for a mount or a WebDAV server.
 
+Text that isn't language. Codes, keys, hashes, and what OCR makes of a
+texture get no vector: the text model can make no sense of them, and
+their vectors would come up for searches they have nothing to do with.
+Such text is still found by its words (search for a code and it is
+found), just not by meaning. Of text read from a picture, the lines that
+read as language are searched by meaning and the rest by words only.
+Source code is allowed its long names and symbols. A device's first pass
+after this update reads again the documents with vectors, and the photos
+with text in them, to check them: text files take minutes, photos longer
+(their text is read again). raft5fs-eval's language_check example shows
+how often real and made-up text pass.
+
 Indexing runs by itself. A mount or a WebDAV server indexes, in the
 background, each volume this account can write (not the Android build,
 which doesn't index at all, section 14). In the web app, the search box

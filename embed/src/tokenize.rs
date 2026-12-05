@@ -192,6 +192,22 @@ impl Tokenizer {
         }
     }
 
+    /// Piece `id`'s Unigram score (its log probability), or `None` for a
+    /// WordPiece tokenizer, the start and end tokens, and unknown ids.
+    pub fn score(&self, id: u32) -> Option<f64> {
+        match &self.kind {
+            Kind::Unigram { scores, .. } if id != self.start && id != self.end => {
+                scores.get(id as usize).copied()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `id` is the unknown token.
+    pub fn is_unknown(&self, id: u32) -> bool {
+        id == self.unk
+    }
+
     /// How many pieces it has.
     pub fn vocab(&self) -> usize {
         self.pieces.len()

@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use raft5fs_client::indexer::Embed;
+use raft5fs_embed::language::{Expect, reads_as_language};
 use raft5fs_embed::{MappedRows, Pooling, TextOptions};
 use sha2::{Digest, Sha256};
 
@@ -166,6 +167,22 @@ impl TextModel {
             .map_err(|e| format!("{MODEL} failed: {e}"))
     }
 
+    /// Which of `texts` read as language to the model (`Embed::language`),
+    /// on this thread. If the model doesn't load, all pass: embedding
+    /// them fails the same way.
+    pub fn language_now(&self, texts: &[(String, bool)]) -> Vec<bool> {
+        let Ok(model) = self.loaded() else {
+            return vec![true; texts.len()];
+        };
+        texts
+            .iter()
+            .map(|(text, code)| {
+                let expect = if *code { Expect::Code } else { Expect::Prose };
+                reads_as_language(model.tokenizer(), text, expect)
+            })
+            .collect()
+    }
+
     /// The token ids the model reads for `text` (with its prefix already).
     pub fn ids(&self, text: &str) -> Result<Vec<u32>, String> {
         Ok(self.loaded()?.ids(text))
@@ -277,6 +294,16 @@ impl Embed for Embedder {
             v.pop().ok_or_else(|| format!("{MODEL} gave no vector"))
         })
     }
+
+    fn language<'a>(&'a self, texts: Vec<(String, bool)>) -> Boxed<'a, Vec<bool>> {
+        let model = Arc::clone(&self.0);
+        Box::pin(async move {
+            let n = texts.len();
+            tokio::task::spawn_blocking(move || model.language_now(&texts))
+                .await
+                .unwrap_or_else(|_| vec![true; n])
+        })
+    }
 }
 
 #[cfg(test)]
@@ -300,6 +327,35 @@ mod tests {
         std::env::var_os("RAFT5FS_MODEL_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(cache_dir)
+    }
+
+    /// The language check with the real tokenizer: text in many languages
+    /// and source code pass; codes, keys and OCR noise don't.
+    #[test]
+    #[ignore = "needs the model (about 130 MB)"]
+    fn the_language_check_tells_text_from_codes() {
+        let model = TextModel::new(model_dir());
+        let prose = |t: &str| (t.to_string(), false);
+        let texts = [
+            prose("Receipts for the tax return are due in April; keep them in the blue folder."),
+            prose("La declaración de la renta vence en abril: guarda los recibos en la carpeta."),
+            prose("Die Steuererklärung ist im April fällig, die Belege bitte aufheben."),
+            prose("東京は日本の首都であり、世界でも有数の大都市です。"),
+            prose("Alice Johnson, Bob Smith, Carlos Mendoza, Dana Whitfield, Evan Okafor"),
+            (
+                "fn main() { let total: u32 = prices.iter().map(|p| p.cents).sum(); }".into(),
+                true,
+            ),
+            prose("k7f2q-9xw3m h4p8z-2rt6v b9n3c-7yk1d q2w8e-5rt4y m6z1x-8cv3b"),
+            prose("3f9a1c7e5b2d4f6a8c0e1b3d5f7a9c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a"),
+            prose("Il | ;: rn \\ wv '' 1l ~ -- iI ,. Tl |l"),
+        ];
+        let reads = model.language_now(&texts);
+        assert_eq!(
+            reads,
+            [true, true, true, true, true, true, false, false, false],
+            "{texts:?}"
+        );
     }
 
     /// The pinned labeller reads a query the rules can't, as native
