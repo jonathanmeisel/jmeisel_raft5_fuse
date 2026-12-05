@@ -1171,6 +1171,8 @@
     onmedia={(on) => (playing = on)}
     ondownload={() => act(() => download(dialog.path), [])}
     onversions={visitor || dialog.path.startsWith("/.snapshot") ? null : () => (dialog = { kind: "versions", path: dialog.path })}
+    editable={!visitor && !dialog.back && !dialog.path.startsWith("/.snapshot")}
+    onsaved={() => reload(parentOf(dialog.path))}
     onclose={() => (dialog = dialog.back ?? null)}
   />
 {:else if dialog?.kind === "more"}

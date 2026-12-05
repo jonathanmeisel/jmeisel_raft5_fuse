@@ -395,6 +395,11 @@ test("two people share a folder, then one revokes", async ({ browser }) => {
     await expect(await folderMenu(bob)).toContainText("Shared with you by alice", SLOW);
     await bob.keyboard.press("Escape");
     expect((await download(bob, "small.txt")).equals(small)).toBe(true);
+    // A read-write share, from someone trusted: its text can be edited.
+    await item(bob, "small.txt").dblclick();
+    await expect(bob.getByRole("dialog").locator("pre")).toHaveText(small.toString().trim(), SLOW);
+    await expect(bob.getByRole("dialog").getByRole("button", { name: "Edit" })).toBeVisible(SLOW);
+    await bob.getByRole("dialog").getByRole("button", { name: "Close" }).click();
   });
 
   await test.step("alice revokes; the browser leaves re-sealing to native devices", async () => {
@@ -1162,6 +1167,53 @@ test("a device that saw newer keys says so, and a person can reset it", async ({
   expect(problems).toEqual([]);
 });
 
+test("a text file is edited, and saved as it was written", async ({ page }) => {
+  const problems = watch(page);
+  await enrol(page, "tess");
+  await login(page, "tess");
+  await addFolder(page, "notes");
+  await open(page, "notes");
+  const upload = (text) =>
+    page.locator("input[type=file]").setInputFiles([
+      { name: "list.txt", mimeType: "text/plain", buffer: Buffer.from(text) },
+    ]);
+  // With a byte order mark and Windows line ends.
+  await upload("\ufeffmilk\r\neggs\r\n");
+  await expect(item(page, "list.txt")).toBeVisible(SLOW);
+  await expect(page.getByText(/Uploading/)).toHaveCount(0, SLOW);
+
+  const dialog = page.getByRole("dialog");
+  const box = dialog.getByRole("textbox");
+  await item(page, "list.txt").dblclick();
+  await expect(dialog.locator("pre")).toContainText("eggs", SLOW);
+  await dialog.getByRole("button", { name: "Edit" }).click();
+  await box.fill("milk\neggs\nbread\n");
+  // Leaving with changes not saved asks first.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog.getByText("Your changes aren't saved.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Keep editing" }).click();
+  await box.press("Control+s");
+  await expect(dialog.getByText(/^Saved\./)).toBeVisible(SLOW);
+  await expect(dialog.locator("pre")).toContainText("bread");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  expect((await download(page, "list.txt")).toString()).toBe("\ufeffmilk\r\neggs\r\nbread\r\n");
+
+  // Changed by someone else while open: saving asks before replacing it.
+  await item(page, "list.txt").dblclick();
+  await dialog.getByRole("button", { name: "Edit" }).click();
+  await box.fill("mine");
+  page.once("dialog", (d) => d.accept());
+  await upload("theirs");
+  await expect(page.getByText(/Uploading/)).toHaveCount(0, SLOW);
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog.getByText(/Someone changed this file/)).toBeVisible(SLOW);
+  await dialog.getByRole("button", { name: "Save anyway" }).click();
+  await expect(dialog.getByText(/^Saved\./)).toBeVisible(SLOW);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  expect((await download(page, "list.txt")).toString()).toBe("\ufeffmine");
+  expect(problems).toEqual([]);
+});
+
 test("a folder uploads with its folders, and downloads as a ZIP", async ({ page }) => {
   const problems = watch(page);
   await enrol(page, "pia");
@@ -1303,6 +1355,13 @@ test("shares group into one folder for each student", async ({ browser }) => {
   await addFolder(rosa, "class");
   await open(rosa, "class");
   await addFolder(rosa, "assignments");
+  await open(rosa, "assignments");
+  await rosa.locator("input[type=file]").setInputFiles([
+    { name: "task.txt", mimeType: "text/plain", buffer: Buffer.from("write an essay") },
+  ]);
+  await expect(item(rosa, "task.txt")).toBeVisible(SLOW);
+  await rosa.goBack();
+  await expect(item(rosa, "assignments")).toBeVisible(SLOW);
   await addFolder(rosa, "quinn");
   await addFolder(rosa, "someone else");
   await sharing(rosa, "assignments", "Share with someone");
@@ -1365,6 +1424,12 @@ test("shares group into one folder for each student", async ({ browser }) => {
   await expect(await folderMenu(quinn)).toContainText("Shared with you by rosa, read-only", SLOW);
   await expect(quinn.getByRole("menuitem", { name: /Shared with you/ })).toHaveCount(0);
   await quinn.keyboard.press("Escape");
+  // Its text opens, but can't be edited.
+  await item(quinn, "task.txt").dblclick();
+  await expect(quinn.getByRole("dialog").locator("pre")).toHaveText("write an essay", SLOW);
+  await expect(quinn.getByRole("dialog").getByRole("button", { name: "Download" })).toBeVisible();
+  await expect(quinn.getByRole("dialog").getByRole("button", { name: "Edit" })).toHaveCount(0);
+  await quinn.getByRole("dialog").getByRole("button", { name: "Close" }).click();
 
   // A group is only a place: its menu has no rename or delete, and a folder
   // made in it is a top-level folder of its own.

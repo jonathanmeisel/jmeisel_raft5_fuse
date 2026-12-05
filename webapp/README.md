@@ -46,6 +46,11 @@ client. The UI is [SVAR File Manager](https://svar.dev/svelte/filemanager/)
   audio or a PDF opens it here; "Open in new tab" too. A picture named
   for one type and holding another (a JPEG named .heic) shows as what it
   holds; one the browser can't decode says so, with Download.
+  Text up to 1 MB can be edited (**Edit**, then Save or Ctrl+S) where the
+  account can change the file (the Worker's `canWrite`, answered locally
+  as the mount answers access(2)). `saveText` writes it back with its byte
+  order mark and line ends, and asks before replacing a version someone
+  else saved since it was opened; earlier versions stay in History.
 - `public/sw.js` and `src/lib/streams.js`: a service worker that streams
   video, audio, PDFs and downloads a byte range at a time (playback and
   seeking start at once; downloads go straight to disk). It holds no keys:
