@@ -458,7 +458,9 @@ impl Vault {
             keys: record.encode(),
             sealed_name: Vec::new(),
         };
-        let node = Node::new(ino, record, key)?;
+        let mut node = Node::new(ino, record, key)?;
+        // Its maker's own grant can change it.
+        node.writable = true;
         let attr = self
             .remote
             .create_volume(&new, perm, sealed_key, sealed_label, sealed_grantees)

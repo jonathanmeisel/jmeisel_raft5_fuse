@@ -428,6 +428,7 @@ impl Vault {
             );
         }
         root.untrusted = untrusted;
+        root.writable = path.grant.writable;
         let mut parent = (root_ino, self.keep(root_ino, root));
         for (ino, bytes) in nodes {
             let record = NodeKeys::decode(&bytes).map_err(|e| corrupt(ino, e))?;
@@ -438,6 +439,7 @@ impl Vault {
             let mut node = Node::new(ino, record, key)?;
             node.stale = stale;
             node.untrusted = parent.1.untrusted.clone();
+            node.writable = parent.1.writable;
             parent = (ino, self.keep(ino, node));
         }
         Ok(parent.1)

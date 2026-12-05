@@ -21,7 +21,10 @@ impl Vault {
             keys: record.encode(),
             sealed_name: parent_node.seal(parent, ino, &tag, name),
         };
-        Ok((new, Node::new(ino, record, key)?, tag))
+        let mut node = Node::new(ino, record, key)?;
+        node.untrusted = parent_node.untrusted.clone();
+        node.writable = parent_node.writable;
+        Ok((new, node, tag))
     }
 
     /// The tag that `name` is filed under in directory `parent`.
@@ -63,12 +66,14 @@ impl Vault {
                 ),
             )
         })?;
+        self.saw_parent(attr.ino, parent);
         Ok(attr)
     }
 
     /// Drops the kept key and cached data of an inode that is gone.
     pub(super) fn forget_inode(&self, ino: u64) {
         self.nodes.lock().unwrap().remove(&ino);
+        self.parents.lock().unwrap().remove(&ino);
         self.cache.lock().unwrap().invalidate_ino(self.space, ino);
     }
 
@@ -131,6 +136,7 @@ impl Vault {
                     eprintln!("inode {ino}: a bad name for inode {}; left out", item.ino)
                 }
                 Ok(name) => {
+                    self.saw_parent(item.ino, ino);
                     item.name = os_bytes::into_name(name);
                     item.sealed_name = Vec::new();
                     named.push(item);
@@ -277,6 +283,7 @@ impl Vault {
                 name_key: moved.name_key.clone(),
                 stale: moved.stale,
                 untrusted: to.untrusted.clone(),
+                writable: to.writable,
             });
         }
         let replaced = self

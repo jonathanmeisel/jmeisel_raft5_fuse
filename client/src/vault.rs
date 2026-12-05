@@ -109,6 +109,13 @@ pub fn is_virtual(ino: u64) -> bool {
 /// shares, so this keeps a careless or forged one from making an absurd tree.
 const MAX_LABEL_DEPTH: usize = 8;
 
+/// The most folders of inodes that a vault remembers (`Vault::parents`)
+/// before it starts again: 16 bytes each.
+const MAX_PARENTS: usize = 1 << 20;
+
+/// access(2)'s write bit.
+const W_OK: u32 = 2;
+
 /// The root resolves this name, but does not list it.
 pub const SNAPSHOT_DIR: &str = ".snapshot";
 
@@ -127,6 +134,10 @@ pub struct Node {
     /// account does not trust them (it is not this account, and no key is
     /// pinned for them). See `sealable`.
     untrusted: Option<Arc<Untrusted>>,
+    /// Whether the grant that this node was reached through lets this
+    /// account change things. False is the safe guess: a writable grant
+    /// higher up can still allow writes (see `access_here`).
+    writable: bool,
 }
 
 /// A grant made to this account, as `Vault::shares` lists it.
@@ -186,6 +197,7 @@ impl Node {
             name_key,
             stale: false,
             untrusted: None,
+            writable: false,
         })
     }
 
@@ -369,6 +381,9 @@ pub struct Vault {
     identity: Arc<Identity>,
     known: KnownKeys,
     nodes: Mutex<HashMap<u64, Arc<Node>>>,
+    /// The folder of each inode seen in a lookup or a listing, so
+    /// `access_here` can answer for a file from its folder's node.
+    parents: Mutex<HashMap<u64, u64>>,
     /// The newest key version seen for each inode, kept beside the pins.
     /// Clearing `nodes` does not clear it. See `rollback`.
     versions: Mutex<rollback::Versions>,
@@ -421,6 +436,7 @@ impl Vault {
             identity,
             known: KnownKeys::in_memory(),
             nodes: Mutex::new(HashMap::new()),
+            parents: Mutex::default(),
             versions: Mutex::default(),
             senders: Mutex::new(HashMap::new()),
             warn_untrusted: false,
@@ -454,6 +470,7 @@ impl Vault {
             // Nothing can be sealed in a snapshot, so this risks nothing.
             known: self.known.memory_copy(),
             nodes: Mutex::new(HashMap::new()),
+            parents: Mutex::default(),
             versions: Mutex::default(),
             senders: Mutex::new(HashMap::new()),
             warn_untrusted: false,
@@ -495,6 +512,53 @@ impl Vault {
     /// date.
     fn forget_all(&self) {
         self.nodes.lock().unwrap().clear();
+    }
+
+    /// Remembers that `ino` is in folder `parent`.
+    fn saw_parent(&self, ino: u64, parent: u64) {
+        let mut parents = self.parents.lock().unwrap();
+        if parents.len() >= MAX_PARENTS && !parents.contains_key(&ino) {
+            parents.clear();
+        }
+        parents.insert(ino, parent);
+    }
+
+    /// access(2) for `ino`, from the keys kept here, with no round trip.
+    /// It gives the servers' answer:
+    ///
+    /// - Any grant above a node allows read and search, and a node is only
+    ///   kept here if a grant reached it.
+    /// - A writable grant allows write. Under an untrusted sender, this
+    ///   vault writes nothing (`Node::sealable`), so write is refused.
+    ///
+    /// Returns `None` if neither `ino`'s node nor its folder's is kept, or
+    /// for a write under a read-only grant, which a writable grant higher
+    /// up can still allow, or under a sender trusted since. Then ask the
+    /// servers. They check every real
+    /// read and write, so an answer that a revoke just made stale gives
+    /// nothing away.
+    pub fn access_here(&self, ino: u64, mask: u32) -> Option<Result<(), FsError>> {
+        let node = {
+            let nodes = self.nodes.lock().unwrap();
+            match nodes.get(&ino) {
+                Some(node) => Arc::clone(node),
+                None => {
+                    let parent = *self.parents.lock().unwrap().get(&ino)?;
+                    Arc::clone(nodes.get(&parent)?)
+                }
+            }
+        };
+        if mask & W_OK == 0 {
+            return Some(Ok(()));
+        }
+        if let Some(untrusted) = &node.untrusted {
+            // Trusted since the grant was opened: a write opens it again.
+            if self.known.pinned(&untrusted.sender).is_some() {
+                return None;
+            }
+            return Some(node.sealable(ino));
+        }
+        node.writable.then_some(Ok(()))
     }
 }
 

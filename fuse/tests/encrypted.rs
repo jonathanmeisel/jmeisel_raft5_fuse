@@ -1799,3 +1799,129 @@ fn only_writers_see_or_claim_a_prune() {
     assert!(waiting(&h, support::TESTER).is_empty());
     assert_fully_pruned(&h, &v);
 }
+
+/// access(2) as a file manager asks it, for every file it shows.
+#[test]
+fn access_is_answered_here_as_the_servers_would() {
+    const R: u32 = 4;
+    const W: u32 = 2;
+    const X: u32 = 1;
+    let h = support::setup_root();
+    let team = h.path().join("team");
+    fs::create_dir_all(team.join("open/inner")).unwrap();
+    fs::create_dir_all(team.join("closed")).unwrap();
+    fs::write(team.join("open/a"), b"a").unwrap();
+    fs::write(team.join("closed/b"), b"b").unwrap();
+    h.add_user("alice");
+    let (open, closed) = (ino(&team.join("open")), ino(&team.join("closed")));
+    let (a, b, inner) = (
+        ino(&team.join("open/a")),
+        ino(&team.join("closed/b")),
+        ino(&team.join("open/inner")),
+    );
+    let mine = vault_trusting_tester(&h, support::TESTER);
+    h.runtime
+        .block_on(mine.grant(open, "alice", true, OsStr::new("open")))
+        .unwrap();
+    h.runtime
+        .block_on(mine.grant(closed, "alice", false, OsStr::new("closed")))
+        .unwrap();
+
+    let alices = vault_trusting_tester(&h, "alice");
+    assert!(alices.access_here(a, R).is_none(), "nothing is kept yet");
+    h.runtime.block_on(alices.readdir(open)).unwrap();
+    h.runtime.block_on(alices.readdir(closed)).unwrap();
+
+    // Listing the folders is enough: no request for any of these.
+    let before = alices.remote().requests();
+    let allowed = [
+        (a, R),
+        (a, W),
+        (a, R | W),
+        (a, X),
+        (open, W),
+        (inner, X),
+        (b, R),
+        (b, 0),
+    ];
+    for (ino, mask) in allowed {
+        assert!(
+            matches!(alices.access_here(ino, mask), Some(Ok(()))),
+            "inode {ino}, mask {mask}"
+        );
+    }
+    // A write under a read-only grant is for the servers to decide.
+    assert!(alices.access_here(b, W).is_none());
+    assert_eq!(alices.remote().requests(), before);
+
+    // The servers give the same answers.
+    for (ino, mask) in allowed {
+        h.runtime
+            .block_on(alices.remote().access(ino, mask))
+            .unwrap();
+    }
+    assert_fs_errno(
+        h.runtime.block_on(alices.remote().access(b, W)),
+        libc::EROFS,
+    );
+    // A writable grant higher up allows it. Asking the servers finds that.
+    h.runtime
+        .block_on(mine.grant(ino(&team), "alice", true, OsStr::new("team")))
+        .unwrap();
+    assert!(alices.access_here(b, W).is_none());
+    h.runtime.block_on(alices.remote().access(b, W)).unwrap();
+
+    // Through a mount: the same answers.
+    let mount = h.mount_as("alice");
+    let can = |path: &Path, mask: i32| {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        match unsafe { libc::access(path.as_ptr(), mask) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error().raw_os_error()),
+        }
+    };
+    // The shares inside "team" show only there.
+    let team = mount.path.join("team");
+    assert_eq!(names(&team.join("open")), ["a", "inner"]);
+    assert_eq!(can(&team.join("open/a"), libc::R_OK | libc::W_OK), Ok(()));
+    assert_eq!(can(&team.join("closed/b"), libc::R_OK), Ok(()));
+    assert_eq!(can(&team.join("closed/b"), libc::W_OK), Ok(()));
+}
+
+/// Under a share from someone not trusted yet, nothing is written, so
+/// access(2) says so, until the sender is trusted.
+#[test]
+fn access_refuses_writes_under_an_untrusted_share_until_trusted() {
+    const W: u32 = 2;
+    let h = support::setup_root();
+    h.add_user("alice");
+    let mallory_key = h.enrol("mallory");
+    let hers = vault_trusting_tester(&h, "mallory");
+    let volume = h
+        .runtime
+        .block_on(hers.create_volume(OsStr::new("hers"), 0o755))
+        .unwrap()
+        .ino;
+    let file = h
+        .runtime
+        .block_on(hers.create(volume, OsStr::new("f"), 0o644))
+        .unwrap()
+        .ino;
+    h.runtime
+        .block_on(hers.grant(volume, "alice", true, OsStr::new("from-mallory")))
+        .unwrap();
+
+    let alices = vault_trusting_tester(&h, "alice");
+    h.runtime.block_on(alices.readdir(volume)).unwrap();
+    assert!(matches!(alices.access_here(file, 4), Some(Ok(()))));
+    assert!(matches!(
+        alices.access_here(file, W),
+        Some(Err(e)) if e.errno == libc::EACCES
+    ));
+    let right = raft5fs_crypto::identity::fingerprint(&mallory_key);
+    h.runtime.block_on(alices.trust("mallory", &right)).unwrap();
+    assert!(
+        alices.access_here(file, W).is_none(),
+        "the servers decide now"
+    );
+}

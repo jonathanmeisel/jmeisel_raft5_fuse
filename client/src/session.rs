@@ -841,9 +841,12 @@ impl Session {
             return Ok(());
         }
         if is_snapshot_ino(ino) {
-            self.snapshots.access(ino, mask).await
-        } else {
-            self.remote().access(ino, mask).await
+            return self.snapshots.access(ino, mask).await;
+        }
+        // A file manager asks this several times for every file it shows.
+        match self.vault.access_here(ino, mask) {
+            Some(answer) => answer,
+            None => self.remote().access(ino, mask).await,
         }
     }
 
