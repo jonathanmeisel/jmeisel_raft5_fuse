@@ -1707,7 +1707,7 @@ async fn read_log(
     loop {
         let page = vault
             .remote()
-            .list_activity(volume, &after, LOG_PAGE)
+            .list_activity(volume, &after, LOG_PAGE, false)
             .await?;
         let mut done = page.next.is_empty();
         for a in page.entries {
@@ -2433,7 +2433,8 @@ pub fn spawn(vault: Vault, config: IndexerConfig, tools: Tools) -> Indexer {
 const NEWEST_PAGE: u32 = 50;
 
 /// When `volume` last changed, as its log says (ms): its newest entry that
-/// is not a write to the index itself, which every pass makes. `u64::MAX`
+/// is not a write to the index itself, which every pass makes. A share
+/// counts, so that a folder shared since gets its own index soon. `u64::MAX`
 /// if the log can't say, so that a pass runs. `dirs` keeps each volume's
 /// index folder, once found.
 async fn newest_change(vault: &Vault, volume: u64, dirs: &mut HashMap<u64, u64>) -> u64 {
@@ -2443,7 +2444,11 @@ async fn newest_change(vault: &Vault, volume: u64, dirs: &mut HashMap<u64, u64>)
         dirs.insert(volume, attr.ino);
     }
     let dir = dirs.get(&volume).copied();
-    let Ok(page) = vault.remote().list_activity(volume, &[], NEWEST_PAGE).await else {
+    let Ok(page) = vault
+        .remote()
+        .list_activity(volume, &[], NEWEST_PAGE, true)
+        .await
+    else {
         return u64::MAX;
     };
     let own = |a: &Activity| {

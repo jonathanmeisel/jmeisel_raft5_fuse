@@ -24,6 +24,14 @@ pub enum Change {
     /// To somewhere outside the folder asked about.
     MovedOut,
     Deleted,
+    /// A folder granted to someone.
+    Shared,
+    /// A grant of a folder removed.
+    Unshared,
+    /// A public link made for a folder.
+    LinkMade,
+    /// A public link of a folder removed.
+    LinkRemoved,
 }
 
 impl Change {
@@ -35,6 +43,10 @@ impl Change {
             Change::Moved => "moved",
             Change::MovedOut => "moved out",
             Change::Deleted => "deleted",
+            Change::Shared => "shared",
+            Change::Unshared => "unshared",
+            Change::LinkMade => "made a public link",
+            Change::LinkRemoved => "removed a public link",
         }
     }
 }
@@ -57,6 +69,10 @@ pub struct ActivityLine {
     pub from: Option<String>,
     /// For a rename or move, whether it replaced something with its new name.
     pub replaced: bool,
+    /// For a share or unshare: who it was for. `None` for a public link.
+    pub with: Option<String>,
+    /// For a share: whether they can change the folder.
+    pub writable: bool,
 }
 
 /// A page of lines, newest first, and where the next page starts: empty
@@ -77,17 +93,26 @@ impl Vault {
     ///   `TOGETHER_MS`, is how editors save: one "edited" line, with the name
     ///   it took. An edit right after a create is part of the create.
     /// - The search index's own files (`INDEX_DIR`) are not shown.
+    /// - A share names the folder shared: `""` for `folder` itself. Only
+    ///   someone who can change the folder sees shares.
     pub async fn activity(
         &self,
         folder: u64,
         after: &[u8],
         limit: u32,
     ) -> Result<ActivityLines, FsError> {
-        let page = self.remote.list_activity(folder, after, limit).await?;
+        let page = self
+            .remote
+            .list_activity(folder, after, limit, true)
+            .await?;
         let mut listings = HashMap::new();
         let mut lines = Vec::with_capacity(page.entries.len());
         for (i, entry) in page.entries.iter().enumerate() {
             let dir = self.folder_names(folder, &entry.path, &mut listings).await;
+            if matches!(entry.op, ActivityOp::Shared | ActivityOp::Unshared) {
+                lines.push(share_line(entry, &dir));
+                continue;
+            }
             let mut name = if entry.moved_out {
                 self.open_logged(&entry.from, entry.ino).await
             } else {
@@ -118,6 +143,7 @@ impl Vault {
                     Change::Moved
                 }
                 ActivityOp::Renamed => Change::Renamed,
+                ActivityOp::Shared | ActivityOp::Unshared => continue,
             };
             let from = match change {
                 Change::Renamed => self
@@ -142,6 +168,8 @@ impl Vault {
                 name: name.map(|n| join(&dir, &n)),
                 from,
                 replaced: entry.replaced,
+                with: None,
+                writable: false,
             });
         }
         Ok(ActivityLines {
@@ -240,6 +268,30 @@ impl Vault {
     }
 }
 
+/// The line for a share or unshare. `dir` names the folder shared, from the
+/// folder asked about, with a `/` after it.
+fn share_line(entry: &Activity, dir: &str) -> ActivityLine {
+    let link = entry.grantee.starts_with(raft5fs_proto::types::LINK_PREFIX);
+    let change = match (entry.op, link) {
+        (ActivityOp::Shared, false) => Change::Shared,
+        (ActivityOp::Shared, true) => Change::LinkMade,
+        (_, false) => Change::Unshared,
+        (_, true) => Change::LinkRemoved,
+    };
+    ActivityLine {
+        at_ms: entry.at_ms,
+        user: entry.user.clone(),
+        change,
+        kind: Kind::Directory,
+        ino: entry.ino,
+        name: Some(dir.trim_end_matches('/').to_string()),
+        from: None,
+        replaced: false,
+        with: (!link).then(|| entry.grantee.clone()),
+        writable: entry.writable,
+    }
+}
+
 fn join(dir: &str, name: &str) -> String {
     format!("{dir}{name}")
 }
@@ -292,6 +344,8 @@ mod tests {
             name: Some(name.into()),
             from: None,
             replaced: change == Change::Renamed,
+            with: None,
+            writable: false,
         }
     }
 

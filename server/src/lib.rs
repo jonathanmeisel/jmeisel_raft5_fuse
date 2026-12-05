@@ -862,7 +862,7 @@ impl Fs for FsService {
         let (caller, r) = self.caller(r).await?;
         let page = self
             .core
-            .activity(&caller, r.folder, &r.after, r.limit as usize)
+            .activity(&caller, r.folder, &r.after, r.limit as usize, r.shares)
             .await;
         Ok(Response::new(page.into()))
     }

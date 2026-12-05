@@ -1635,15 +1635,17 @@ test("a folder's activity says who changed what", async ({ browser }) => {
   await uma.locator(".wx-modal").getByRole("button", { name: "OK" }).click();
   await expect(item(uma, "list.txt")).toHaveCount(0, SLOW);
 
-  // tom sees who did what, newest first.
+  // tom sees who did what, newest first, and the share: both can change
+  // the folder, so both see who it is shared with.
   await tom.getByText("My files").first().click();
   await menu(tom, "plans", "History");
   const log = tom.getByRole("dialog");
   const rows = log.getByRole("listitem");
-  await expect(rows).toHaveCount(3, SLOW);
+  await expect(rows).toHaveCount(4, SLOW);
   await expect(rows.nth(0)).toContainText("uma deleted list.txt");
   await expect(rows.nth(1)).toContainText("uma created trip.txt");
   await expect(rows.nth(2)).toContainText("tom created list.txt");
+  await expect(rows.nth(3)).toContainText("tom shared this folder with uma, can change");
 
   // A name opens its versions, which show the change too.
   await log.getByRole("button", { name: "trip.txt" }).click();
@@ -1654,7 +1656,7 @@ test("a folder's activity says who changed what", async ({ browser }) => {
   // uma sees the same log.
   await uma.getByText("My files").first().click();
   await menu(uma, "plans", "History");
-  await expect(uma.getByRole("dialog").getByRole("listitem")).toHaveCount(3, SLOW);
+  await expect(uma.getByRole("dialog").getByRole("listitem")).toHaveCount(4, SLOW);
   await expect(uma.getByRole("dialog").getByText(/tom\s+created/)).toBeVisible();
 
   expect(problems.flat()).toEqual([]);

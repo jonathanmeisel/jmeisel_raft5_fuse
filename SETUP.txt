@@ -693,9 +693,12 @@ To see who changed what in a folder lately, newest first:
 
   raft5fs activity photos
 
-The servers keep this for 7 days. In the web app, History in a folder's
-menu shows the same as its Activity tab, and a file's History shows its
-changes between its versions.
+The servers keep this for 7 days. Who shared a folder with whom, took a
+share back, or made or removed a public link is in it too, but only for
+those who can change the folder: someone who can only read it doesn't
+see who else has it. (Servers before protocol 14 don't note shares.) In
+the web app, History in a folder's menu shows the same as its Activity
+tab, and a file's History shows its changes between its versions.
 
 To see what one file or folder was in each snapshot:
 
@@ -746,11 +749,12 @@ They can see:
     belongs to, and when it is read or written -- sealed contents only;
   - who is granted what, read-only or not, who made each grant (it names
     its sender in the clear), and who reads and writes which inodes, and
-    when. They keep who created, edited, renamed or deleted what for 7
-    days (raft5fs-server --activity-days), as the activity log that anyone
-    who can read a folder sees (raft5fs activity, or Activity in the web
-    app). Its names are sealed as the folders' are. The servers vouch for
-    who did what: nothing in it is signed;
+    when. They keep who created, edited, renamed, deleted or shared what
+    for 7 days (raft5fs-server --activity-days), as the activity log that
+    anyone who can read a folder sees (raft5fs activity, or Activity in
+    the web app); shares only those who can change it. Its names are
+    sealed as the folders' are. The servers vouch for who did what:
+    nothing in it is signed;
   - the names of snapshots, which are chosen in the clear;
   - which volumes are indexed for search, how big each index is, and
     which device indexes it when (section 15). The index itself is
@@ -1172,11 +1176,11 @@ with that folder's key, so whoever it is shared with can search it, and
 learns nothing of the rest of the volume. The volume's index leaves those
 files out, and a search of the volume reads both, as one. The volume's
 writers' devices index every such folder in the same pass, and give a
-folder shared later its own index at their next pass (its files are read
-again for it, once). A folder stays so after its share is revoked. Every
-device should run a version that knows this before a volume has such a
-folder: an older one would put the folder's files in the volume's index
-too.
+folder shared later its own index at their next pass, which the share
+starts (its files are read again for it, once). A folder stays so after
+its share is revoked. Every device should run a version that knows this
+before a volume has such a folder: an older one would put the folder's
+files in the volume's index too.
 
   raft5fs search "tax receipts 2024"        every volume you can read
   raft5fs search --in photos "lake"         one volume
@@ -1372,7 +1376,8 @@ its device stops indexing (a mount closing, Ctrl-C in raft5fs index). A device t
 pass leaves its claim until it runs out (10 minutes); a pass stuck for
 30 minutes stops and gives its claim up. A pass follows the volume's activity log (section 8), so it reads only
 what changed; once a day it walks the whole volume, for anything the
-log missed. To index now, in the foreground:
+log missed. A share is in the log too, so a folder shared since the last
+pass gets its own index within a minute or so. To index now, in the foreground:
 
   raft5fs index                  every volume you can write
   raft5fs index photos --full    walk the whole volume

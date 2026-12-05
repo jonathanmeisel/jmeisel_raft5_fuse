@@ -1,7 +1,8 @@
 <script>
   // What changed in a folder and below it, newest first (the wasm `activity`):
-  // who created, edited, renamed, moved or deleted what. The servers keep it
-  // for a few days, and vouch for who did what. A name opens its versions.
+  // who created, edited, renamed, moved, deleted or shared what. The servers
+  // keep it for a few days, and vouch for who did what. A name opens its
+  // versions. Only those who can change the folder see its shares.
   import Dialog from "./Dialog.svelte";
   import { when } from "../lib/when.js";
 
@@ -9,6 +10,7 @@
   // svelte-ignore state_referenced_locally
   const name = path.slice(path.lastIndexOf("/") + 1);
   const base = (p) => p.slice(path.length + 1);
+  const shares = new Set(["shared", "unshared", "made a public link", "removed a public link"]);
 
   let lines = $state([]);
   let next = $state(null);
@@ -52,7 +54,12 @@
         <span class="when">{when(line.at)}</span>
         <strong>{line.user}</strong>
         {line.change}
-        {#if (line.change === "renamed" || line.change === "moved") && line.from}
+        {#if shares.has(line.change)}
+          {line.path === null ? "a folder deleted since" : line.path === path ? "this folder" : base(line.path)}
+          {#if line.with}
+            {" "}with <strong>{line.with}</strong>{#if line.change === "shared"}{line.writable ? ", can change" : ", read-only"}{/if}
+          {/if}
+        {:else if (line.change === "renamed" || line.change === "moved") && line.from}
           {@render named(line.from)} to {@render named(line.path)}{line.replaced ? ", replacing what was there" : ""}
         {:else}
           {@render named(line.path)}

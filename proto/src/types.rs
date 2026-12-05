@@ -625,6 +625,11 @@ pub enum ActivityOp {
     Edited,
     Renamed,
     Deleted,
+    /// A folder was granted to someone, or a public link made for it. The
+    /// entry's `ino` and `parent` are both the folder.
+    Shared,
+    /// A grant of a folder was removed.
+    Unshared,
 }
 
 /// A name as a folder holds it: the tag it is filed under, and the name
@@ -661,6 +666,10 @@ pub struct Activity {
     /// The folders from the one asked about down to where the change was,
     /// not counting the one asked about: empty for a change in it.
     pub path: Vec<u64>,
+    /// For a share or revoke: who it was for. Empty for other changes.
+    pub grantee: String,
+    /// For a share: whether the grantee can change the folder.
+    pub writable: bool,
 }
 
 /// A page of the activity log, newest first, and where the next page

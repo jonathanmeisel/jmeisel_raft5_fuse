@@ -497,6 +497,8 @@ impl From<ActivityOp> for pb::ActivityOp {
             ActivityOp::Edited => Self::ActivityEdited,
             ActivityOp::Renamed => Self::ActivityRenamed,
             ActivityOp::Deleted => Self::ActivityDeleted,
+            ActivityOp::Shared => Self::ActivityShared,
+            ActivityOp::Unshared => Self::ActivityUnshared,
         }
     }
 }
@@ -506,6 +508,8 @@ fn activity_op(raw: i32) -> ActivityOp {
         Ok(pb::ActivityOp::ActivityEdited) => ActivityOp::Edited,
         Ok(pb::ActivityOp::ActivityRenamed) => ActivityOp::Renamed,
         Ok(pb::ActivityOp::ActivityDeleted) => ActivityOp::Deleted,
+        Ok(pb::ActivityOp::ActivityShared) => ActivityOp::Shared,
+        Ok(pb::ActivityOp::ActivityUnshared) => ActivityOp::Unshared,
         _ => ActivityOp::Created,
     }
 }
@@ -548,6 +552,8 @@ result_response! {
                 replaced: a.replaced,
                 moved_out: a.moved_out,
                 path: a.path,
+                grantee: a.grantee,
+                writable: a.writable,
             })
             .collect(),
         next: page.next,
@@ -568,6 +574,8 @@ result_response! {
                 replaced: a.replaced,
                 moved_out: a.moved_out,
                 path: a.path,
+                grantee: a.grantee,
+                writable: a.writable,
             })
             .collect(),
         next: p.next,

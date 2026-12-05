@@ -1,5 +1,5 @@
-//! The activity log: who created, edited, renamed or deleted what, in which
-//! volume, for the past few days (`set_activity_days`).
+//! The activity log: who created, edited, renamed, deleted or shared what,
+//! in which volume, for the past few days (`set_activity_days`).
 //!
 //! - The servers already see who changes which inode, and when, so keeping
 //!   it for a while tells them nothing new. Names are copied as the request
@@ -12,6 +12,8 @@
 //!   on each server: a save is one line, not one for each write.
 //! - Keys are by volume and newest first (see `layout`), so a folder's log is
 //!   one scan of its volume's, from the start.
+//! - Shares and revokes show only to those who can change the folder, as the
+//!   list of who a folder is shared with does. Readers can't see that list.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -59,6 +61,8 @@ fn op_byte(op: ActivityOp) -> u8 {
         ActivityOp::Edited => 1,
         ActivityOp::Renamed => 2,
         ActivityOp::Deleted => 3,
+        ActivityOp::Shared => 4,
+        ActivityOp::Unshared => 5,
     }
 }
 
@@ -68,6 +72,8 @@ fn op_of(byte: u8) -> Option<ActivityOp> {
         1 => ActivityOp::Edited,
         2 => ActivityOp::Renamed,
         3 => ActivityOp::Deleted,
+        4 => ActivityOp::Shared,
+        5 => ActivityOp::Unshared,
         _ => return None,
     })
 }
@@ -116,6 +122,12 @@ fn read_name(r: &mut wire::Reader<'_>) -> Result<Option<SealedEntryName>, wire::
     })
 }
 
+fn is_share(op: ActivityOp) -> bool {
+    matches!(op, ActivityOp::Shared | ActivityOp::Unshared)
+}
+
+/// A share's value has the grantee and their access after the fields that
+/// every entry has.
 fn encode(a: &Activity) -> Vec<u8> {
     let mut out = vec![
         FORMAT,
@@ -126,6 +138,10 @@ fn encode(a: &Activity) -> Vec<u8> {
     wire::put_u64(&mut out, a.parent);
     put_name(&mut out, &a.name);
     put_name(&mut out, &a.from);
+    if is_share(a.op) {
+        wire::put_bytes(&mut out, a.grantee.as_bytes());
+        wire::put_u8(&mut out, u8::from(a.writable));
+    }
     out
 }
 
@@ -143,6 +159,11 @@ fn decode(key: &[u8], value: &[u8]) -> Option<Activity> {
     let parent = r.u64().ok()?;
     let name = read_name(&mut r).ok()?;
     let from = read_name(&mut r).ok()?;
+    let (grantee, writable) = if is_share(op) {
+        (r.string().ok()?, r.u8().ok()? == 1)
+    } else {
+        (String::new(), false)
+    };
     Some(Activity {
         at_ms,
         user,
@@ -159,6 +180,8 @@ fn decode(key: &[u8], value: &[u8]) -> Option<Activity> {
         replaced: replaced == 1,
         moved_out: false,
         path: Vec::new(),
+        grantee,
+        writable,
     })
 }
 
@@ -228,17 +251,37 @@ impl FsCore {
         .await;
     }
 
+    /// Notes that `caller` shared folder `ino` with `grantee`, or (`op`
+    /// `Unshared`) revoked their grant.
+    pub(crate) async fn note_share(
+        &self,
+        caller: &Caller,
+        op: ActivityOp,
+        ino: u64,
+        grantee: &str,
+        writable: bool,
+    ) {
+        let mut activity = change(op, Kind::Directory, ino, ino, None);
+        activity.grantee = grantee.to_string();
+        activity.writable = writable;
+        self.note(caller, activity).await;
+    }
+
     /// The changes in folder `folder` and below it, newest first, from where
     /// `after` (a page's `next`) says. The caller must be able to read it.
+    /// Shares and revokes are in it if `shares` asks and the caller can
+    /// change the folder.
     pub async fn activity(
         &self,
         caller: &Caller,
         folder: u64,
         after: &[u8],
         limit: usize,
+        shares: bool,
     ) -> Result<ActivityPage, FsError> {
         crate::accounts::refuse_link(&caller.user)?;
         self.access(caller, folder, 0, None).await?;
+        let shares = shares && self.access(caller, folder, W, None).await.is_ok();
         let limit = if limit == 0 { PAGE } else { limit.min(PAGE) };
         let Some(volume) = self.volume_of(folder).await else {
             return Ok(ActivityPage::default());
@@ -272,6 +315,7 @@ impl FsCore {
             for (key, value) in batch.drain(..).zip(values) {
                 scanned += 1;
                 if let Some(activity) = value.value.and_then(|v| decode(&key, &v))
+                    && (shares || !is_share(activity.op))
                     && let Some(activity) = self.within(folder, activity).await
                 {
                     page.entries.push(activity);
@@ -388,6 +432,8 @@ pub(crate) fn change(
         replaced: false,
         moved_out: false,
         path: Vec::new(),
+        grantee: String::new(),
+        writable: false,
     }
 }
 
@@ -415,6 +461,21 @@ mod tests {
         assert!(later < key, "newer sorts first");
         assert_eq!(decode(&key, &encode(&a)[..10]), None);
     }
+
+    #[test]
+    fn a_share_keeps_its_grantee() {
+        let mut a = change(ActivityOp::Shared, Kind::Directory, 9, 9, None);
+        a.at_ms = 1_700_000_000_000;
+        a.user = "alice".into();
+        a.grantee = "bob".into();
+        a.writable = true;
+        let key = activity_key(3, a.at_ms, a.ino, a.op);
+        assert_eq!(decode(&key, &encode(&a)), Some(a.clone()));
+        a.op = ActivityOp::Unshared;
+        a.writable = false;
+        let key = activity_key(3, a.at_ms, a.ino, a.op);
+        assert_eq!(decode(&key, &encode(&a)), Some(a));
+    }
 }
 
 /// The stored layout of an activity record's value, pinned.
@@ -441,10 +502,24 @@ mod golden {
             replaced: true,
             moved_out: false,
             path: Vec::new(),
+            grantee: String::new(),
+            writable: false,
         };
         assert_eq!(
             raft5fs_wire::hex(&encode(&a)),
             "01010100000005616c6963650000000000000007010000000000000007000000036e657700000002090900"
+        );
+    }
+
+    #[test]
+    fn a_share_record_keeps_its_bytes() {
+        let mut a = change(ActivityOp::Shared, Kind::Directory, 5, 5, None);
+        a.user = "alice".into();
+        a.grantee = "bob".into();
+        a.writable = true;
+        assert_eq!(
+            raft5fs_wire::hex(&encode(&a)),
+            "01010000000005616c6963650000000000000005000000000003626f6201"
         );
     }
 }

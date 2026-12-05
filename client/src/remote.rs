@@ -1083,18 +1083,21 @@ impl Remote {
     }
 
     /// What changed in folder `ino` and below it, newest first, from where
-    /// `after` (a page's `next`) says.
+    /// `after` (a page's `next`) says. With `shares`, also its shares and
+    /// revokes, if this account can change the folder.
     pub async fn list_activity(
         &self,
         ino: u64,
         after: &[u8],
         limit: u32,
+        shares: bool,
     ) -> Result<ActivityPage, FsError> {
         self.needs_protocol(since::ACTIVITY, "the activity log")?;
         let req = ActivityRequest {
             folder: ino,
             after: after.to_vec(),
             limit,
+            shares,
         };
         self.call_with(Retry::ReadOnly, req, |mut c, req| async move {
             c.list_activity(req).await

@@ -688,6 +688,52 @@ fn a_session_indexes_in_the_background() {
     rt.block_on(session.shutdown());
 }
 
+/// A folder shared since a volume's last pass gets its own index soon,
+/// not at the next walk: the log notes the share, which starts a pass. The
+/// volume is made before the session, so that its first pass walks, and no
+/// edit makes later passes due anyway.
+#[test]
+fn a_folder_shared_later_gets_its_index_soon() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    backend.enrol("carol");
+    let tester = vault(&backend, TESTER);
+    let (v, notes) = volume(&backend, &tester);
+    let mut config = SessionConfig::new(backend.addresses(), credentials(TESTER));
+    config.tls = Some(fs_tls());
+    let index = IndexerConfig {
+        poll: std::time::Duration::from_millis(200),
+        pace: std::time::Duration::ZERO,
+        device: "test".into(),
+        ..IndexerConfig::default()
+    };
+    config.index = Some((index, Tools::words_only()));
+    let rt = &backend.runtime;
+    let session: Arc<Session> = rt.block_on(Session::open(config)).unwrap();
+    let wait_until = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: {:?}",
+                session.index_status()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    wait_until("the first pass never ended", &|| {
+        session.index_status().unwrap().last.contains_key(&v)
+    });
+    assert_eq!(search(&backend, &tester, v, "receipts"), ["notes/tax.txt"]);
+    rt.block_on(tester.grant(notes, "carol", false, OsStr::new("notes")))
+        .unwrap();
+    let carol = vault(&backend, "carol");
+    wait_until("notes never got its own index", &|| {
+        opened(&backend, &carol, notes).is_some()
+            && !search(&backend, &carol, notes, "receipts").is_empty()
+    });
+    rt.block_on(session.shutdown());
+}
+
 /// An embedder for tests: each word sets one of 16 dimensions, so texts
 /// that share words are close. Fails on purpose while `broken` is set.
 struct Fake {

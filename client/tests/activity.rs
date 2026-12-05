@@ -77,7 +77,7 @@ fn changes_are_logged_with_who_made_them() {
         rt.block_on(bob.write(a, i * 5, b"again")).unwrap();
     }
     let raw = rt
-        .block_on(me.remote().list_activity(docs, &[], 0))
+        .block_on(me.remote().list_activity(docs, &[], 0, false))
         .unwrap();
     let edits = raw
         .entries
@@ -92,6 +92,7 @@ fn changes_are_logged_with_who_made_them() {
         [
             line("bob", "deleted", "sub/b.txt"),
             line("bob", "edited", "sub/b.txt"),
+            line(TESTER, "shared", ""),
             line(TESTER, "moved", "b.txt -> sub/b.txt"),
             line(TESTER, "renamed", "a.txt -> b.txt"),
             line(TESTER, "created", "a.txt"),
@@ -103,7 +104,7 @@ fn changes_are_logged_with_who_made_them() {
     let first = rt.block_on(me.activity(docs, &[], 2)).unwrap();
     assert_eq!(first.lines.len(), 2);
     let rest = rt.block_on(me.activity(docs, &first.next, 0)).unwrap();
-    assert_eq!(rest.lines.len(), 4);
+    assert_eq!(rest.lines.len(), 5);
     assert!(rest.next.is_empty());
 }
 
@@ -182,13 +183,13 @@ fn only_those_who_can_read_a_folder_see_its_log() {
         [line(TESTER, "created", "inner.txt")]
     );
     assert_eq!(
-        errno(rt.block_on(carol.remote().list_activity(docs, &[], 0))),
+        errno(rt.block_on(carol.remote().list_activity(docs, &[], 0, false))),
         libc::EACCES
     );
     // Someone with no share sees nothing.
     let eve = vault(&backend, "eve");
     assert_eq!(
-        errno(rt.block_on(eve.remote().list_activity(docs, &[], 0))),
+        errno(rt.block_on(eve.remote().list_activity(docs, &[], 0, false))),
         libc::EACCES
     );
     // Nor does a public link's visitor.
@@ -197,8 +198,111 @@ fn only_those_who_can_read_a_folder_see_its_log() {
         .unwrap();
     let visitor = try_connect(&backend, &link, &secret).unwrap();
     assert_eq!(
-        errno(rt.block_on(visitor.list_activity(docs, &[], 0))),
+        errno(rt.block_on(visitor.list_activity(docs, &[], 0, false))),
         libc::EACCES
+    );
+}
+
+/// `(user, change, folder, with, writable)` for each share line.
+fn shares(lines: &[ActivityLine]) -> Vec<(String, &'static str, String, Option<String>, bool)> {
+    lines
+        .iter()
+        .filter(|l| l.kind == raft5fs_proto::types::Kind::Directory && l.change != Change::Created)
+        .map(|l| {
+            (
+                l.user.clone(),
+                l.change.as_str(),
+                l.name.clone().unwrap_or_default(),
+                l.with.clone(),
+                l.writable,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn shares_and_revokes_show_to_those_who_can_change_the_folder() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let rt = &backend.runtime;
+    rt.block_on(accounts::set_caps(
+        &backend.client,
+        TESTER,
+        Caps::LINKS,
+        Caps::NONE,
+    ))
+    .unwrap();
+    let keys: Vec<_> = ["bob", "carol", "dave"]
+        .into_iter()
+        .map(|user| (user, backend.enrol(user)))
+        .collect();
+    let me = vault(&backend, TESTER);
+    for (user, key) in &keys {
+        rt.block_on(me.trust(user, &fingerprint_words(key)))
+            .unwrap();
+    }
+    let docs = rt
+        .block_on(me.create_volume(OsStr::new("docs"), 0o755))
+        .unwrap()
+        .ino;
+    let sub = rt
+        .block_on(me.mkdir(docs, OsStr::new("sub"), 0o755))
+        .unwrap()
+        .ino;
+    rt.block_on(me.grant(docs, "bob", true, OsStr::new("docs")))
+        .unwrap();
+    rt.block_on(me.grant(sub, "carol", false, OsStr::new("sub")))
+        .unwrap();
+    // The same grant again changes nothing, so the log says nothing.
+    rt.block_on(me.grant(sub, "carol", false, OsStr::new("sub")))
+        .unwrap();
+    rt.block_on(me.grant(docs, "dave", false, OsStr::new("docs")))
+        .unwrap();
+    let (link, _) = rt
+        .block_on(me.create_link(sub, "/docs/sub", OsStr::new("sub"), None))
+        .unwrap();
+    rt.block_on(me.revoke(sub, "carol")).unwrap();
+    rt.block_on(me.revoke(sub, &link)).unwrap();
+
+    let s = |user: &str, change, folder: &str, with: Option<&str>, writable| {
+        (
+            user.to_string(),
+            change,
+            folder.to_string(),
+            with.map(str::to_string),
+            writable,
+        )
+    };
+    let expected = [
+        s(TESTER, "removed a public link", "sub", None, false),
+        s(TESTER, "unshared", "sub", Some("carol"), false),
+        s(TESTER, "made a public link", "sub", None, false),
+        s(TESTER, "shared", "", Some("dave"), false),
+        s(TESTER, "shared", "sub", Some("carol"), false),
+        s(TESTER, "shared", "", Some("bob"), true),
+    ];
+    assert_eq!(shares(&lines(&backend, &me, docs)), expected);
+    // Someone else who can change the folder sees them too.
+    let bob = vault(&backend, "bob");
+    let my_key = connect(&backend, TESTER).identity().unwrap().public_key();
+    rt.block_on(bob.trust(TESTER, &fingerprint_words(&my_key)))
+        .unwrap();
+    assert_eq!(shares(&lines(&backend, &bob, docs)), expected);
+    // In sub's own log, sub is "this folder".
+    assert_eq!(shares(&lines(&backend, &me, sub))[1].2, "");
+    // A reader doesn't see who else it is shared with.
+    let dave = vault(&backend, "dave");
+    rt.block_on(dave.trust(TESTER, &fingerprint_words(&my_key)))
+        .unwrap();
+    let theirs = lines(&backend, &dave, docs);
+    assert_eq!(theirs.len(), 1, "only sub's creation: {:?}", said(&theirs));
+    // Nor does a client that doesn't ask for them, which can't show them.
+    let raw = rt
+        .block_on(me.remote().list_activity(docs, &[], 0, false))
+        .unwrap();
+    assert!(
+        raw.entries
+            .iter()
+            .all(|e| !matches!(e.op, ActivityOp::Shared | ActivityOp::Unshared))
     );
 }
 

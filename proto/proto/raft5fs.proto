@@ -1156,6 +1156,9 @@ message ActivityRequest {
   bytes after = 2;
   // How many entries at most.
   uint32 limit = 3;
+  // Whether to include shares and revokes. The server includes them only
+  // for someone who can change the folder.
+  bool shares = 4;
 }
 
 enum ActivityOp {
@@ -1163,6 +1166,8 @@ enum ActivityOp {
   ACTIVITY_EDITED = 1;
   ACTIVITY_RENAMED = 2;
   ACTIVITY_DELETED = 3;
+  ACTIVITY_SHARED = 4;
+  ACTIVITY_UNSHARED = 5;
 }
 
 message SealedEntryName {
@@ -1183,6 +1188,10 @@ message ActivityEntry {
   bool replaced = 9;
   bool moved_out = 10;
   repeated uint64 path = 11;
+  // For a share or revoke: who it was for.
+  string grantee = 12;
+  // For a share: whether the grantee can change the folder.
+  bool writable = 13;
 }
 
 message ActivityPage {

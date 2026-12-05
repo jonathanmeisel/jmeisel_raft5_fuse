@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Args;
+use raft5fs_client::vault::Change;
 use raft5fs_client::versions;
 use raft5fs_proto::errno;
 use raft5fs_proto::types::{Attr, FsError, Kind};
@@ -71,10 +72,24 @@ pub fn activity(connect: &ConnectArgs, args: ActivityArgs) -> Outcome {
             .map_err(failed)?;
         for line in &page.lines {
             any = true;
-            let name = |n: &Option<String>| n.clone().unwrap_or_else(|| "(can't be named)".into());
-            let what = match &line.from {
-                Some(from) => format!("{from} -> {}", name(&line.name)),
-                None => name(&line.name),
+            let name = |n: &Option<String>| match n.as_deref() {
+                None => "(can't be named)".to_string(),
+                Some("") => "(this folder)".to_string(),
+                Some(n) => n.to_string(),
+            };
+            let what = match (&line.from, &line.with) {
+                (Some(from), _) => format!("{from} -> {}", name(&line.name)),
+                (None, Some(with)) if line.change == Change::Shared => format!(
+                    "{} with {with}, {}",
+                    name(&line.name),
+                    if line.writable {
+                        "can change"
+                    } else {
+                        "read-only"
+                    }
+                ),
+                (None, Some(with)) => format!("{} with {with}", name(&line.name)),
+                (None, None) => name(&line.name),
             };
             println!(
                 "{}\t{}\t{}\t{what}",

@@ -1121,9 +1121,10 @@ impl Fs {
 
     /// What changed in folder `path` and below it, newest first, from where
     /// `after` (a page's `next`) says: `{lines, next}`. Each line is `{at,
-    /// user, change, kind, path, from, replaced}`, with `at` in milliseconds
-    /// since the Unix epoch, and `path` and `from` from the root (null when a
-    /// name can't be opened). `next` is null at the end.
+    /// user, change, kind, path, from, replaced, with, writable}`, with `at`
+    /// in milliseconds since the Unix epoch, and `path` and `from` from the
+    /// root (null when a name can't be opened). `with` is who a share or
+    /// unshare was for, null for a public link. `next` is null at the end.
     pub fn activity(&self, path: String, after: Option<String>) -> Promise {
         #[derive(Serialize)]
         struct Line {
@@ -1134,6 +1135,8 @@ impl Fs {
             path: Option<String>,
             from: Option<String>,
             replaced: bool,
+            with: Option<String>,
+            writable: bool,
         }
         #[derive(Serialize)]
         struct Page {
@@ -1161,7 +1164,12 @@ impl Fs {
                     vault.activity(ino, after, 0).await
                 })
                 .await?;
-            let full = |name: Option<String>| name.map(|n| format!("{base}/{n}"));
+            let full = |name: Option<String>| {
+                name.map(|n| match n.as_str() {
+                    "" => base.clone(),
+                    _ => format!("{base}/{n}"),
+                })
+            };
             Ok(Page {
                 lines: page
                     .lines
@@ -1177,6 +1185,8 @@ impl Fs {
                         path: full(l.name),
                         from: full(l.from),
                         replaced: l.replaced,
+                        with: l.with,
+                        writable: l.writable,
                     })
                     .collect(),
                 next: (!page.next.is_empty())

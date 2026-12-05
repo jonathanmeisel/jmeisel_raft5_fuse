@@ -90,6 +90,7 @@ impl FsCore {
     ///   anyone else, also `EAGAIN`: the client read the grants before one
     ///   that its starting list already had, so its list leaves it out, and
     ///   the seq check can't tell. Empty (an older client) skips this.
+    /// - The activity log notes a new grant, or a change of access.
     pub async fn grant(
         &self,
         caller: &Caller,
@@ -102,7 +103,7 @@ impl FsCore {
         grants::check_username(grantee)?;
         check_sealed_grant(&grant.sealed_key, &grant.sealed_label, sealed_grantees)?;
         let ino = grant.ino;
-        run_txn(&self.client, move |txn| async move {
+        let changed = run_txn(&self.client, move |txn| async move {
             self.guard(&txn, caller, ino, true).await?;
             // A revoked user may still have a stale key.
             self.fresh(&txn, ino).await?;
@@ -133,11 +134,9 @@ impl FsCore {
             // Read in the transaction even when its seq doesn't count: a
             // grant made meanwhile writes it, so this one retries.
             let stored_seq = txn.read_one(&grantees_key(ino)).await?.seq;
-            let others: Vec<String> = grants::grants_of(&txn, ino)
-                .await?
-                .into_keys()
-                .filter(|user| user != grantee)
-                .collect();
+            let mut existing = grants::grants_of(&txn, ino).await?;
+            let had = existing.remove(grantee);
+            let others: Vec<String> = existing.into_keys().collect();
             // With no other grant, the new list loses nobody. A stored list
             // can outlive its last grant (its account was removed), and the
             // client, which saw no grants, expects seq 0.
@@ -162,9 +161,14 @@ impl FsCore {
             grants::put_grant(&txn, grantee, grant).await?;
             txn.write(&grantees_key(ino), Some(sealed_grantees)).await?;
             txn.commit().await?;
-            Ok(())
+            Ok(had.is_none_or(|had| had.writable != grant.writable))
         })
-        .await
+        .await?;
+        if changed {
+            self.note_share(caller, ActivityOp::Shared, ino, grantee, grant.writable)
+                .await;
+        }
+        Ok(())
     }
 
     /// Replaces the label of `caller`'s own grant of `ino`, which only they
@@ -298,7 +302,8 @@ impl FsCore {
     ///
     /// Returns `EAGAIN` if a node is no longer at its expected version, or
     /// its grants are not the grants that the rotation seals again: another
-    /// client changed it in the meantime.
+    /// client changed it in the meantime. The activity log notes each grant
+    /// that it removes.
     pub async fn rotate(&self, caller: &Caller, rotations: &[Rotation]) -> Result<(), FsError> {
         for r in rotations {
             check_sealed_size("a key record", &r.node_keys, MAX_SEALED_RECORD)?;
@@ -308,7 +313,9 @@ impl FsCore {
             }
         }
         let changed = |what: String| Err(FsError::new(errno::EAGAIN, what).into());
-        run_txn(&self.client, move |txn| async move {
+        let removed = run_txn(&self.client, move |txn| async move {
+            // The grants removed, for the log: node and user.
+            let mut removed = Vec::new();
             // Versions that this transaction has changed, for the children
             // that are rotated after their parents.
             let mut rotated: HashMap<u64, u32> = HashMap::new();
@@ -360,6 +367,7 @@ impl FsCore {
                     if sealed.is_empty() {
                         volumes::check_owner_kept(&txn, ino, &user, None).await?;
                         grants::remove_grant(&txn, &user, ino).await?;
+                        removed.push((ino, user));
                     } else {
                         grant.key_version = new_version;
                         grant.sealed_key = sealed.to_vec();
@@ -379,9 +387,14 @@ impl FsCore {
                 rotated.insert(ino, new_version);
             }
             txn.commit().await?;
-            Ok(())
+            Ok(removed)
         })
-        .await
+        .await?;
+        for (ino, user) in removed {
+            self.note_share(caller, ActivityOp::Unshared, ino, &user, false)
+                .await;
+        }
+        Ok(())
     }
 
     /// Seals chunks of file `ino` again under its current key version. Each
