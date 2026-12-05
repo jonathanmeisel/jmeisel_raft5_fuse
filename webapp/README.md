@@ -65,7 +65,8 @@ client. The UI is [SVAR File Manager](https://svar.dev/svelte/filemanager/)
 - `src/components/Activity.svelte`: a folder's **History** lists who
   created, edited, renamed, moved or deleted what in it, newest first (the
   wasm `activity`). The servers keep it for 7 days. A name opens its
-  versions.
+  versions. Those who can change the folder also see who shared it, took
+  a share back, or made or removed a public link.
 - Groups: a share's label can hold a `/`, and `CS101/notes` shows inside a
   `CS101` folder that exists only in that person's view, up to 8 names deep.
   Only a share from someone checked joins a group; until then it shows as
@@ -224,7 +225,7 @@ cargo build -p raft5fs --no-default-features --features index
 npm run wasm
 npm run model
 npm run test:parity                # the model gives native clients' vectors
-npm run test:unit                  # the preview cache, with a fake worker
+npm run test:unit                  # the preview cache; the re-seal bar's line
 npx playwright test
 MEMORY_TEST=1 npx playwright test -g memory   # what a search holds (about 30 min)
 ```
@@ -232,7 +233,8 @@ MEMORY_TEST=1 npx playwright test -g memory   # what a search holds (about 30 mi
 `test:unit` checks that a folder with more pictures than the preview
 cache keeps (300) draws each preview once: SVAR draws every card, so the
 cache keeps all of the open folder's previews and drops only other
-folders'.
+folders'. It also checks that the re-seal bar shows one line, such as
+"Re-sealed 2 of 200 files in /docs", however many files wait.
 
 `test:parity` runs the app's models module in Node and checks its token
 ids, and its vectors to cosine 0.999, against
