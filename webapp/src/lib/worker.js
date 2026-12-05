@@ -779,8 +779,9 @@ const methods = {
   /// The start of text file `path`, up to `max` bytes, or null if it isn't
   /// text: {text, truncated, version}. `version` is what `saveText` needs
   /// to write it back as it was, and to see if it changed meanwhile:
-  /// {size, modified, bom, crlf, exact}. `exact` says the text decodes
-  /// without loss, so writing it back loses no bytes.
+  /// {size, modified, bom, crlf, exact}. `exact` says the bytes are UTF-8
+  /// throughout, so writing the text back loses none. A "\uFFFD" stored
+  /// in the file is still exact; one made for bytes that aren't UTF-8 isn't.
   async readText(path, max) {
     const { size, modified } = await session().stat(path);
     const bytes = await readHead(path, max + 1);
@@ -791,7 +792,12 @@ const methods = {
     const bom = head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf;
     // Windows line ends, if every line ends so: a text box gives "\n".
     const crlf = text.includes("\r\n") && !/(^|[^\r])\n/.test(text);
-    const exact = !text.includes("\uFFFD");
+    let exact = true;
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(head);
+    } catch {
+      exact = false;
+    }
     return { text, truncated, version: { size, modified, bom, crlf, exact } };
   },
 

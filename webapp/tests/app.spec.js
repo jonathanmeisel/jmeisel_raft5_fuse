@@ -1211,6 +1211,23 @@ test("a text file is edited, and saved as it was written", async ({ page }) => {
   await expect(dialog.getByText(/^Saved\./)).toBeVisible(SLOW);
   await dialog.getByRole("button", { name: "Close" }).click();
   expect((await download(page, "list.txt")).toString()).toBe("\ufeffmine");
+
+  // A "\uFFFD" stored in the file is text like any other; bytes that aren't
+  // UTF-8 would be lost by saving, so that file can't be edited.
+  await page.locator("input[type=file]").setInputFiles([
+    { name: "stored.txt", mimeType: "text/plain", buffer: Buffer.from("prot\ufffdg\ufffds") },
+    { name: "latin1.txt", mimeType: "text/plain", buffer: Buffer.from([0x70, 0x72, 0x6f, 0x74, 0xe9, 0x67, 0xe9, 0x73]) },
+  ]);
+  await expect(item(page, "latin1.txt")).toBeVisible(SLOW);
+  await expect(page.getByText(/Uploading/)).toHaveCount(0, SLOW);
+  await item(page, "stored.txt").dblclick();
+  await expect(dialog.getByRole("button", { name: "Edit" })).toBeVisible(SLOW);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await item(page, "latin1.txt").dblclick();
+  await expect(dialog.locator("pre")).toContainText("prot", SLOW);
+  await expect(dialog.getByRole("button", { name: "Download" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Edit" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close" }).click();
   expect(problems).toEqual([]);
 });
 
