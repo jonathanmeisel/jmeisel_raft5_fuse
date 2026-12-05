@@ -1053,9 +1053,11 @@ fn a_wrong_fingerprint_does_not_show_the_right_one() {
     let refused = rt.block_on(tester.trust("bob", &wrong)).unwrap_err();
     assert_eq!(refused.errno, libc::EPERM);
     let right = fingerprint_words(&bob_key);
-    let first_word = right.split(' ').next().unwrap();
+    // Two words together: one alone can be in the message's own words
+    // ("match", "key", "trust").
+    let first_two = right.split(' ').take(2).collect::<Vec<_>>().join(" ");
     assert!(!refused.message.contains(&right), "{}", refused.message);
-    assert!(!refused.message.contains(first_word), "{}", refused.message);
+    assert!(!refused.message.contains(&first_two), "{}", refused.message);
 }
 
 /// One device's pins, kept in `store` as they are across its restarts.
