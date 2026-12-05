@@ -1447,12 +1447,14 @@ Text that isn't language. Codes, keys, hashes, and what OCR makes of a
 texture get no vector: the text model can make no sense of them, and
 their vectors would come up for searches they have nothing to do with.
 Such text is still found by its words (search for a code and it is
-found), just not by meaning. Of text read from a picture, the lines that
-read as language are searched by meaning and the rest by words only.
-Source code is allowed its long names and symbols. A device's first pass
-after this update reads again the documents with vectors, and the photos
-with text in them, to check them: text files take minutes, photos longer
-(their text is read again). raft5fs-eval's language_check example shows
+found), just not by meaning. Of text read from a picture, the lines the
+OCR model isn't sure of are left out, even for words: they are mostly
+what it made of print too small to read, of patterns and of textures.
+The rest is judged as a whole: searched by meaning if it reads as
+language, else by words only. Source code is allowed its long names and
+symbols. A device's first pass after this update reads again the photos
+and scanned PDFs with text in them (each takes a second or two), and,
+on a device that hasn't yet, the documents with vectors. raft5fs-eval's language_check example shows
 how often real and made-up text pass.
 
 Indexing runs by itself. A mount or a WebDAV server indexes, in the

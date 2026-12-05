@@ -16,12 +16,21 @@
 //!   words take endings: their words aren't split by spaces, so only the
 //!   letters count.
 //!
+//! Numbers, times and dates (a calendar's days, a clock) aren't read: they
+//! say nothing either way. Words in capitals are read in lower case: the
+//! tokenizer knows few of them, so headings and signs ("RESPLENDENT
+//! QUETZAL") would read as codes.
+//!
 //! The limits come from raft5fs-eval's `language_check` example:
 //!
-//! - Prose keeps 99.5% of the test corpus's chunks (English, Spanish,
-//!   German), and 91% of its 3-8 word lines.
-//! - Prose lets no recovery codes, hashes, base64, UUIDs or OCR noise
-//!   through, and 0.5% of badly misread text.
+//! - Prose keeps 99.4% of the test corpus's chunks (English, Spanish,
+//!   German), and 92% of its 3-8 word lines.
+//! - Prose lets no recovery codes, hashes, base64 or UUIDs through, 0.5%
+//!   of made-up OCR noise, and 1% of badly misread text.
+//! - Text read from pictures is judged as a whole, after the lines the OCR
+//!   model isn't sure of are left out (raft5fs-indexer's `ocr`): of 38
+//!   screenshots, 24 pass; of 31 pictures without text where OCR read
+//!   something, none.
 //! - Code keeps nearly every chunk of source files, and still lets no
 //!   codes, hashes, base64 or UUIDs through.
 
@@ -60,6 +69,7 @@ pub struct Reading {
 
 impl Reading {
     pub fn of(tok: &Tokenizer, text: &str) -> Self {
+        let text = &words_read(text);
         // Without the start and end tokens.
         let pieces = tok.encode(text, usize::MAX);
         let pieces = &pieces[1.min(pieces.len())..pieces.len().saturating_sub(1)];
@@ -117,6 +127,25 @@ pub fn reads_as_language(tok: &Tokenizer, text: &str, expect: Expect) -> bool {
     Reading::of(tok, text).passes(expect)
 }
 
+/// The words of `text` that are read: not numbers, times or dates (digits
+/// without letters), which say nothing either way; the ones in capitals
+/// (two or more) in lower case.
+fn words_read(text: &str) -> String {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphabetic) || !w.chars().any(|c| c.is_numeric()))
+        .map(|w| {
+            let capitals = w.chars().filter(|c| c.is_uppercase()).count();
+            if capitals >= 2 && !w.chars().any(char::is_lowercase) {
+                w.to_lowercase()
+            } else {
+                w.to_string()
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
 /// Letters of scripts written without spaces between words (Han, kana,
 /// Thai, Lao, Khmer, Myanmar), and Hangul, whose words take endings.
 fn unspaced_script(c: char) -> bool {
@@ -166,6 +195,15 @@ mod tests {
         assert!(source.passes(Expect::Code));
         assert!(!reading(20.0, 0.0, 0.0, 0.0).passes(Expect::Code), "UUIDs");
         assert!(!reading(8.0, 0.9, 0.0, 0.0).passes(Expect::Code), "codes");
+    }
+
+    #[test]
+    fn words_without_letters_are_left_out_and_capitals_lowered() {
+        assert_eq!(
+            words_read("PLATE 83  RESPLENDENT Quetzal\n18:56 USB a I --"),
+            "plate resplendent Quetzal usb a I --"
+        );
+        assert_eq!(words_read("123456 789012 18:56"), "");
     }
 
     #[test]

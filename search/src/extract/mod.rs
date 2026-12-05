@@ -92,7 +92,9 @@ pub const THUMB_PX: u32 = 256;
 /// - 6: only text that reads as language gets a vector, and text read from
 ///   pictures that doesn't is kept for keywords only (the indexer's
 ///   language check, in raft5fs-client).
-pub const READER: u32 = 6;
+/// - 7: text read from pictures keeps only the lines the OCR model is sure
+///   of, and is judged as language as a whole.
+pub const READER: u32 = 7;
 
 /// The reader version at which the reader of `format` last found more in
 /// a file (`Reader::version`). A file whose record has an older one is

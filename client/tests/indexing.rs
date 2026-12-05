@@ -2409,55 +2409,70 @@ fn text_that_isnt_language_is_found_by_its_words_only() {
     assert_eq!(search(&backend, &tester, v, "xqfive"), ["notes/codes.txt"]);
 }
 
-/// OCR that reads a line of words and a line of noise.
-struct NoisyOcr;
+/// OCR that reads the same text in every picture.
+struct ReadsText(&'static str);
 
-impl raft5fs_client::indexer::Ocr for NoisyOcr {
+impl raft5fs_client::indexer::Ocr for ReadsText {
     fn looks_like_text(&self, image: &[f32]) -> bool {
         image.first().is_some_and(|x| *x > 0.5)
     }
 
     fn text<'a>(&'a self, _: Vec<u8>) -> Boxed<'a, Result<Option<String>, String>> {
-        Box::pin(async {
-            Ok(Some(
-                "a bill for the garden chairs and the blue table from the market\nxqa xqb xqc"
-                    .into(),
-            ))
-        })
+        Box::pin(async { Ok(Some(self.0.into())) })
+    }
+}
+
+fn reading(fake: &Arc<Fake>, ocr: &'static str) -> Tools {
+    Tools {
+        extract: Arc::new(BuiltIn),
+        embed: Some(Arc::clone(fake) as Arc<dyn Embed>),
+        image: Some(Arc::new(TextyImages)),
+        ocr: Some(Arc::new(ReadsText(ocr))),
     }
 }
 
 #[test]
-fn noise_read_from_a_picture_is_kept_for_keywords_only() {
+fn text_read_from_a_picture_is_judged_as_a_whole() {
     let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
     let tester = vault(&backend, TESTER);
     let (v, _) = volume(&backend, &tester);
-    write(&backend, &tester, v, "receipt.jpg", b"\xFF\xD8\xFF TEXTY");
+    write(&backend, &tester, v, "sign.jpg", b"\xFF\xD8\xFF TEXTY");
     let fake = Fake::new("fake@1");
-    let tools = Tools {
-        extract: Arc::new(BuiltIn),
-        embed: Some(Arc::clone(&fake) as Arc<dyn Embed>),
-        image: Some(Arc::new(TextyImages)),
-        ocr: Some(Arc::new(NoisyOcr)),
-    };
+    let tools = reading(
+        &fake,
+        "GARDEN CENTRE\nchairs\ntables and blue pots for the terrace\nopen every day",
+    );
     pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &tools).unwrap();
     assert!(
-        fake.embedded("garden chairs"),
-        "the line of words has a vector"
+        fake.embedded("CENTRE") && fake.embedded("terrace"),
+        "its short lines have a vector with the rest"
     );
-    assert!(!fake.embedded("xq"), "the noise has none");
-    assert_eq!(search(&backend, &tester, v, "xqb"), ["receipt.jpg"]);
-    assert!(
-        row_of(&backend, &tester, v, "receipt.jpg")
-            .meta
-            .picture_text
-    );
+    assert!(row_of(&backend, &tester, v, "sign.jpg").meta.picture_text);
 }
 
-/// Reads files as reader 5 did, before the language check.
-struct Reader5;
+#[test]
+fn text_read_from_a_picture_that_isnt_language_is_found_by_its_words_only() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    write(&backend, &tester, v, "sticker.jpg", b"\xFF\xD8\xFF TEXTY");
+    let fake = Fake::new("fake@1");
+    let tools = reading(
+        &fake,
+        "a bill for the garden chairs and the blue table from the market\nxqa xqb xqc",
+    );
+    pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &tools).unwrap();
+    assert!(!fake.embedded("garden chairs"), "none of it has a vector");
+    assert_eq!(search(&backend, &tester, v, "xqb"), ["sticker.jpg"]);
+    assert_eq!(search(&backend, &tester, v, "chairs"), ["sticker.jpg"]);
+    let row = row_of(&backend, &tester, v, "sticker.jpg");
+    assert!(row.meta.picture_text, "text was read in it");
+}
 
-impl raft5fs_client::indexer::Extract for Reader5 {
+/// Reads files as an older reader did.
+struct ReaderOf(u32);
+
+impl raft5fs_client::indexer::Extract for ReaderOf {
     fn extract<'a>(
         &'a self,
         name: &'a str,
@@ -2466,10 +2481,36 @@ impl raft5fs_client::indexer::Extract for Reader5 {
     ) -> Boxed<'a, Option<raft5fs_search::extract::Extracted>> {
         Box::pin(async move {
             let mut got = BuiltIn.extract(name, format, got).await?;
-            got.extra.reader = 5;
+            got.extra.reader = self.0;
             Some(got)
         })
     }
+}
+
+#[test]
+fn text_read_from_pictures_before_ocr_confidence_is_read_again() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let tester = vault(&backend, TESTER);
+    let (v, _) = volume(&backend, &tester);
+    write(&backend, &tester, v, "sign.jpg", b"\xFF\xD8\xFF TEXTY");
+    write(&backend, &tester, v, "beach.jpg", b"\xFF\xD8\xFF sand");
+    let fake = Fake::new("fake@1");
+    let text = "tables and blue pots for the terrace, open every day of the week";
+    let old = Tools {
+        extract: Arc::new(ReaderOf(6)),
+        ..reading(&fake, text)
+    };
+    pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &old).unwrap();
+    let full = |tools: &Tools| {
+        pass_with(&backend, &tester, v, new_id(), PassKind::Full, tools)
+            .unwrap()
+            .indexed
+    };
+    // Not where OCR doesn't run.
+    assert_eq!(full(&tools(&fake)), 0);
+    // The photo with text, not the one without.
+    assert_eq!(full(&reading(&fake, text)), 1);
+    assert_eq!(full(&reading(&fake, text)), 0);
 }
 
 #[test]
@@ -2479,7 +2520,7 @@ fn text_embedded_before_the_language_check_is_read_again() {
     let (v, _) = volume(&backend, &tester);
     let fake = Fake::new("fake@1");
     let old = Tools {
-        extract: Arc::new(Reader5),
+        extract: Arc::new(ReaderOf(5)),
         ..tools(&fake)
     };
     pass_with(&backend, &tester, v, new_id(), PassKind::Auto, &old).unwrap();
