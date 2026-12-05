@@ -279,6 +279,12 @@ pub const PICTURE_TEXT_FLAG: u32 = 5;
 /// `embedded_as_now` says which.
 pub const LANGUAGE_CHECKED: u32 = 6;
 
+/// The reader version from which text read from pictures (OCR) keeps only
+/// the lines the OCR model is sure of, and is judged as language as a
+/// whole. A photo or scan with text read before is read again, by a device
+/// that reads text in pictures.
+pub const OCR_CONFIDENT: u32 = 7;
+
 /// Whether a photo or PDF that reader version `reader` read is read again
 /// only if it looks like it holds text in pictures: read without OCR, or
 /// with OCR but before records said whether it found text.
@@ -313,26 +319,24 @@ fn keywords_only(pieces: &mut Vec<(Chunk, String)>, text: &str) {
     last.terms = terms.into_iter().collect();
 }
 
-/// Splits text read from pictures (OCR) into the lines that read as
-/// language, for its vector, and the rest, for keywords only. With no text
-/// model, all of it is kept: nothing is embedded.
-async fn sort_picture_text(embed: Option<Arc<dyn Embed>>, text: &str) -> (String, String) {
+/// Text read from pictures (OCR), as what is embedded and what is for
+/// keywords only: all of it goes one way, as it reads as language as a
+/// whole. Judged as a whole because the lines of a sign or a page are
+/// often a word or two each. With no text model, nothing is embedded, and
+/// all of it is kept as text.
+async fn judge_picture_text(embed: Option<Arc<dyn Embed>>, text: &str) -> (String, String) {
     let Some(embed) = embed else {
         return (text.to_string(), String::new());
     };
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let reads = embed
-        .language(lines.iter().map(|l| (l.to_string(), false)).collect())
-        .await;
-    let (mut good, mut bad) = (Vec::new(), Vec::new());
-    for (line, reads) in lines.into_iter().zip(reads) {
-        if reads {
-            good.push(line)
-        } else {
-            bad.push(line)
-        }
+    if text.trim().is_empty() {
+        return (String::new(), String::new());
     }
-    (good.join("\n"), bad.join("\n"))
+    let reads = embed.language(vec![(text.to_string(), false)]).await;
+    if reads.first().copied().unwrap_or(true) {
+        (text.to_string(), String::new())
+    } else {
+        (String::new(), text.to_string())
+    }
 }
 
 /// The fewest words a page of a PDF has unless it is a scan.
@@ -1314,6 +1318,16 @@ impl Pass<'_> {
         {
             return false;
         }
+        // Text read from pictures before only the lines the OCR model is
+        // sure of were kept: read again where OCR runs.
+        if !before_ocr
+            && old.reader < OCR_CONFIDENT
+            && old.picture_text
+            && self.tools.ocr.is_some()
+            && self.stats.ocr_failed.is_none()
+        {
+            return false;
+        }
         let Some(embed) = &self.tools.embed else {
             return true;
         };
@@ -1472,7 +1486,8 @@ impl Pass<'_> {
             Ok(Some((text, pages))) => {
                 *judged = true;
                 self.stats.pictures_read += 1;
-                let (text, bad) = sort_picture_text(self.tools.embed.clone(), &text).await;
+                let (text, bad) = judge_picture_text(self.tools.embed.clone(), &text).await;
+                let read = !text.trim().is_empty() || !bad.trim().is_empty();
                 *noise = bad;
                 let mut ex = got.unwrap_or_else(|| Extracted {
                     kind: DocKind::Text,
@@ -1488,7 +1503,7 @@ impl Pass<'_> {
                     .trim_start()
                     .to_string();
                 ex.extra.meta.pages = ex.extra.meta.pages.max(pages);
-                ex.extra.meta.picture_text |= !text.trim().is_empty();
+                ex.extra.meta.picture_text |= read;
                 Some(ex)
             }
             Err(e) => {
@@ -1530,8 +1545,8 @@ impl Pass<'_> {
         let mut picture_text: Option<Option<String>> = None;
         // Whether a PDF was judged here for whether it is a scan.
         let mut pdf_judged = false;
-        // Text read from pictures that doesn't read as language: for the
-        // keyword index only.
+        // Text read from pictures that doesn't read as language as a whole:
+        // for the keyword index only.
         let mut noise = String::new();
         let (format, got) = match read_detected(self.vault, ino, attr.size, &name, &*extract).await
         {
@@ -1608,14 +1623,17 @@ impl Pass<'_> {
             ..Extra::default()
         };
         if let (Some(_), Some(Some(t))) = (&extracted, &picture_text) {
-            let (good, bad) = sort_picture_text(self.tools.embed.clone(), t).await;
+            let (good, bad) = judge_picture_text(self.tools.embed.clone(), t).await;
             picture_text = Some(Some(good));
             noise = bad;
         }
         let (kind, pieces, mut extra, thumb) = match extracted {
             Some(mut ex) => {
                 if let Some(Some(t)) = &picture_text {
-                    ex.text = format!("{}\n\n{PICTURE_TEXT}\n{t}", ex.text.trim_end());
+                    if !t.is_empty() {
+                        ex.text = format!("{}\n\n{PICTURE_TEXT}\n{t}", ex.text.trim_end());
+                    }
+                    // Text was read, embedded or for keywords only.
                     ex.extra.meta.picture_text = true;
                 }
                 let mut pieces = text::chunks_with_text(&ex.text);

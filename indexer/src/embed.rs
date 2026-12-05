@@ -349,11 +349,24 @@ mod tests {
             prose("k7f2q-9xw3m h4p8z-2rt6v b9n3c-7yk1d q2w8e-5rt4y m6z1x-8cv3b"),
             prose("3f9a1c7e5b2d4f6a8c0e1b3d5f7a9c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a"),
             prose("Il | ;: rn \\ wv '' 1l ~ -- iI ,. Tl |l"),
+            // The lines OCR was sure of in a photo of a field guide.
+            prose(
+                "PLATE 83\nRESPLENDENT\nQUETZAL\nELEGANT\nTROGON\nfemale\nmale\n\
+                 Elegant tail bronzier\nthan green tails of\nCollared and Mountain\n\
+                 MOUNTAIN\nTROGON\nCOLLARED\nTROGON\n191",
+            ),
+            // A calendar: its numbers don't count against it.
+            prose(
+                "febrero 24 2021\nAhora mismo\nSe puede quitar el dispositivo\n01 02 03 04 05 06\n15 22 26 27 28",
+            ),
+            prose("482913 750264 193847 620518 374091 158263"),
         ];
         let reads = model.language_now(&texts);
         assert_eq!(
             reads,
-            [true, true, true, true, true, true, false, false, false],
+            [
+                true, true, true, true, true, true, false, false, false, true, true, false
+            ],
             "{texts:?}"
         );
     }

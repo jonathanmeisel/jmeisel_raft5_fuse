@@ -8,6 +8,11 @@
 //!   does, read as prose or as code by their names.
 //! - **Made-up text:** recovery codes, hashes, base64, UUIDs, OCR noise,
 //!   random letters and badly misread text, the same each run.
+//! - **Read from pictures** (`OCR_TEXT`, `OCR_NOTEXT`: folders of pictures
+//!   with and without text): each line ocrs reads, with how sure it is,
+//!   kept in `ocr.json` beside them. Reports the lines kept
+//!   (`MIN_LINE_CONFIDENCE`), and the pictures whose kept text would be
+//!   embedded. `SHOW_OCR` prints them.
 //!
 //! Usage: `language_check [corpus.bin]`
 
@@ -15,9 +20,10 @@ use raft5fs_embed::Tokenizer;
 use raft5fs_embed::language::{Expect, Reading};
 use raft5fs_eval::corpus::Corpus;
 use raft5fs_indexer::embed::cache_dir;
-use raft5fs_indexer::manifest;
+use raft5fs_indexer::{manifest, ocr};
 use raft5fs_search::extract::formats;
 use raft5fs_search::filter::FileType;
+use raft5fs_search::view::MIN_MEANING_WORDS;
 
 /// A small, fixed random source, so each run makes the same noise.
 struct Rng(u64);
@@ -139,6 +145,71 @@ fn pass_rate(tok: &Tokenizer, texts: &[String], expect: Expect) -> f64 {
     100.0 * pass as f64 / texts.len().max(1) as f64
 }
 
+/// Each picture in `dir` and the lines read in it, with how sure the
+/// model is of each: read once, and kept in `dir/ocr.json`.
+fn read_pictures(dir: &std::path::Path) -> Vec<(String, Vec<(String, f32)>)> {
+    let kept = dir.join("ocr.json");
+    if let Ok(bytes) = std::fs::read(&kept) {
+        return serde_json::from_slice(&bytes).expect("ocr.json");
+    }
+    let engine = ocr::engine().expect("the OCR models");
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("the pictures' folder")
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".jpg") || n.ends_with(".png"))
+        .collect();
+    names.sort();
+    let mut out = Vec::new();
+    for name in names {
+        let Ok(img) = image::open(dir.join(&name)) else {
+            continue;
+        };
+        let lines = ocr::lines(&engine, ocr::shrink(img))
+            .into_iter()
+            .filter(|l| l.text.trim().chars().count() > 1)
+            .map(|l| (l.text, l.confidence))
+            .collect();
+        out.push((name, lines));
+    }
+    std::fs::write(&kept, serde_json::to_vec_pretty(&out).unwrap()).unwrap();
+    out
+}
+
+/// How the pictures in folder `var` fare: lines kept, and pictures whose
+/// kept text would be embedded (it reads as language, with enough words).
+fn pictures(tok: &Tokenizer, what: &str, var: &str) {
+    let Some(dir) = std::env::var_os(var) else {
+        return;
+    };
+    let show = std::env::var_os("SHOW_OCR").is_some();
+    let read = read_pictures(std::path::Path::new(&dir));
+    let (mut lines, mut kept, mut some, mut embedded) = (0, 0, 0, 0);
+    for (name, all) in &read {
+        let text: Vec<&str> = all
+            .iter()
+            .filter(|(_, c)| *c >= ocr::MIN_LINE_CONFIDENCE)
+            .map(|(t, _)| t.as_str())
+            .collect();
+        lines += all.len();
+        kept += text.len();
+        let text = text.join("\n");
+        let embeds = raft5fs_search::text::terms(&text).len() >= MIN_MEANING_WORDS as usize
+            && Reading::of(tok, &text).passes(Expect::Prose);
+        some += usize::from(!all.is_empty());
+        embedded += usize::from(embeds);
+        if show && !all.is_empty() {
+            println!("    {name}: embedded {embeds}");
+            for (t, c) in all {
+                println!("      {c:.2} {t}");
+            }
+        }
+    }
+    println!(
+        "  {what:<32} {:>6}  {some} read some text; lines kept {kept} of {lines}; {embedded} embedded",
+        read.len()
+    );
+}
+
 fn main() {
     let path = std::env::args()
         .nth(1)
@@ -174,6 +245,8 @@ fn main() {
     for (kind, texts) in made_up(200, &real) {
         both(&format!("made up: {kind}"), &texts);
     }
+    pictures(&tok, "pictures with text", "OCR_TEXT");
+    pictures(&tok, "pictures without text", "OCR_NOTEXT");
     if let Ok(files) = std::env::var("SAMPLE_FILES") {
         for path in files.split(':') {
             let text = std::fs::read_to_string(path).unwrap_or_default();
