@@ -34,7 +34,7 @@ if [[ -n ${BACKUP_BUCKET:-} ]]; then
     [[ $BACKUP_BUCKET != "${S3_BUCKET:-}" ]] || die "BACKUP_BUCKET must not be S3_BUCKET"
     backup_options >/dev/null
 fi
-# The web port (README "Web app"). Off unless WEB_ORIGIN is set.
+# The web port (docs/admin/web-app-hosting.md). Off unless WEB_ORIGIN is set.
 WEB_PORT=${WEB_PORT:-27061}
 if web_enabled; then
     [[ $WEB_ORIGIN =~ ^https://[a-z0-9.-]+(:[0-9]+)?$ ]] ||
@@ -47,8 +47,7 @@ if web_enabled; then
     done
 fi
 
-# Node hardening (README "Creating and deploying a new cluster"). Off unless
-# set.
+# Node hardening (docs/admin/cluster-setup.md). Off unless set.
 ADMIN_USER=${ADMIN_USER:-}
 SSH_HARDEN=${SSH_HARDEN:-no}
 NIGHTLY_BACKUPS=${NIGHTLY_BACKUPS:-no}

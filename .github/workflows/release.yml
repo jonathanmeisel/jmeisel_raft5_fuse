@@ -19,7 +19,7 @@
 # - release: on a v* tag only: attaches each binary, and SHA256SUMS, to
 #            the release named after the tag.
 # - pages:   on a v* tag only, once the repository variable PAGES is
-#            "on": publishes the web app (deploy/README.md "Web app"). It
+#            "on": publishes the web app (docs/admin/web-app-hosting.md). It
 #            refuses to publish the example config.
 #
 # The web app's code is whatever this workflow publishes, so it is part of

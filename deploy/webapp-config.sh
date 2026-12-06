@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Prints the web app's config (README "Web app"), as one line of JSON for
-# the raft5fs repo's WEB_CONFIG variable on GitHub: every cluster in the
-# cluster repo with the web app on (WEB_ORIGIN set), so one app serves
-# them all. It reads only cluster.conf and the public fs-ca.pem, so it
-# needs no unlocking.
+# Prints the web app's config (docs/admin/web-app-hosting.md), as one line
+# of JSON for the raft5fs repo's WEB_CONFIG variable on GitHub: every
+# cluster in the cluster repo with the web app on (WEB_ORIGIN set), so one
+# app serves them all. It reads only cluster.conf and the public
+# fs-ca.pem, so it needs no unlocking.
 #
 #   ./webapp-config.sh                  every cluster beside RAFT5FS_CLUSTER
 #   ./webapp-config.sh <cluster dir>... just these

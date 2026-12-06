@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Looks after the cluster repo's secrets (README "Secrets"). Secret
+# Looks after the cluster repo's secrets (docs/admin/secrets.md). Secret
 # files are kept only sops-encrypted, as secrets/<path>.sops; certificates
 # and public keys are kept as they are. Every command but `init` needs
 # RAFT5FS_CLUSTER, and every command that reads a secret needs
@@ -92,8 +92,8 @@ EOF
 
 One directory per cluster, used by the raft5fs repo's deploy/ scripts with
 RAFT5FS_CLUSTER=<this repo>/<cluster>. Secrets are sops-encrypted with age;
-see .sops.yaml for who can open what, and the raft5fs deploy README
-("Cluster repo") for how to use it.
+see .sops.yaml for who can open what, and the raft5fs repo's
+docs/admin/secrets.md for how to use it.
 EOF
     if [[ ! -d $repo/.git ]]; then
         git -C "$repo" init -q
