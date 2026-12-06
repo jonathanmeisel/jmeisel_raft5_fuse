@@ -1,5 +1,5 @@
 # The cluster's layout. Copy it to <cluster repo>/<cluster>/cluster.conf
-# and edit it (README "Secrets"). Every script here reads it, from
+# and edit it (docs/admin/secrets.md). Every script here reads it, from
 # RAFT5FS_CLUSTER. Shell syntax.
 
 # One line per node:  <name> <public IP> <WireGuard IP> <public DNS name or ->
@@ -30,13 +30,13 @@ WG_PORT=51820
 RAFT5_REPO=../../jmeisel_raft5
 
 # The filesystem's chunk size. The first server sets it when it creates the
-# filesystem, and it never changes (see SETUP.txt section 4).
+# filesystem, and it never changes (see docs/admin/manual-setup.md).
 CHUNK_SIZE=1M
 
-# Large files in an S3-compatible bucket (README "Creating and deploying
-# a new cluster", step 5; SETUP.txt section 12). Optional: leave S3_BUCKET
-# empty to keep everything in the store. The credentials go in the
-# cluster's secrets (./secrets.sh edit s3.env), never here.
+# Large files in an S3-compatible bucket (docs/admin/object-storage.md).
+# Optional: leave S3_BUCKET empty to keep everything in the store. The
+# credentials go in the cluster's secrets (./secrets.sh edit s3.env), never
+# here.
 S3_BUCKET=
 S3_ENDPOINT=https://s3.eu-west-1.amazonaws.com
 S3_REGION=eu-west-1
@@ -51,28 +51,29 @@ OBJECT_BLOCK=16M
 # How often, in seconds, to delete objects that nothing points to.
 GC_INTERVAL=3600
 
-# Backups of snapshots to another S3-compatible bucket (README "Backup and
-# recovery"). Optional: leave BACKUP_BUCKET empty for none. It must not be
-# S3_BUCKET. The credentials go in the cluster's secrets (./secrets.sh edit
-# backup.env), and the operator public key in its secrets/backup.pub,
-# never here.
+# Backups of snapshots to another S3-compatible bucket
+# (docs/admin/backup-and-restore.md). Optional: leave BACKUP_BUCKET empty
+# for none. It must not be S3_BUCKET. The credentials go in the cluster's
+# secrets (./secrets.sh edit backup.env), and the operator public key in
+# its secrets/backup.pub, never here.
 BACKUP_BUCKET=
 BACKUP_ENDPOINT=https://s3.eu-west-1.amazonaws.com
 BACKUP_REGION=eu-west-1
 BACKUP_PATH_STYLE=no
 BACKUP_PREFIX=raft5fs-backup/
 # Take a backup every night on the nodes, of that day's snapshot, and keep
-# the newest BACKUP_KEEP of them (README "Backup and recovery").
+# the newest BACKUP_KEEP of them (docs/admin/backup-and-restore.md).
 NIGHTLY_BACKUPS=no
 BACKUP_KEEP=14
 
-# How many hourly and daily snapshots to keep (README "Snapshots"): the past
-# day's hours and the past week's days. 0 for none of either. The store holds
-# 32, and these may use at most 31, which leaves one to take by hand.
+# How many hourly and daily snapshots to keep (docs/admin/snapshots.md):
+# the past day's hours and the past week's days. 0 for none of either. The
+# store holds 32, and these may use at most 31, which leaves one to take by
+# hand.
 SNAPSHOTS_HOURLY=24
 SNAPSHOTS_DAILY=7
 
-# Hardening (README "Creating and deploying a new cluster", step 10).
+# Hardening (docs/admin/cluster-setup.md, step 10).
 # ADMIN_USER is a sudo user that accepts the SSH keys in the cluster's
 # authorized_keys file. Once logging in as it works, set SSH_USER to it,
 # then SSH_HARDEN=yes: SSH keys only, and no root login.
@@ -84,11 +85,11 @@ SSH_HARDEN=no
 # killed. Empty: leave swap as it is.
 SWAP_SIZE=
 
-# The web app (README "Web app"). Optional: leave WEB_ORIGIN empty for no
-# web port. With it set, each filesystem server also serves browsers
-# gRPC-Web on WEB_PORT, for pages from WEB_ORIGIN only, under a Let's
-# Encrypt certificate for the node's DNS name: every node in NODES needs
-# one. Let's Encrypt checks the name over port 80, which the firewall
+# The web app (docs/admin/web-app-hosting.md). Optional: leave WEB_ORIGIN
+# empty for no web port. With it set, each filesystem server also serves
+# browsers gRPC-Web on WEB_PORT, for pages from WEB_ORIGIN only, under a
+# Let's Encrypt certificate for the node's DNS name: every node in NODES
+# needs one. Let's Encrypt checks the name over port 80, which the firewall
 # then opens.
 WEB_ORIGIN=
 WEB_PORT=27061

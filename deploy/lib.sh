@@ -2,7 +2,7 @@
 # Shared by the scripts here: reads the cluster's settings and gives the
 # paths for files. Source it; do not run it.
 #
-# The cluster lives in its own repository (README "Secrets"):
+# The cluster lives in its own repository (docs/admin/secrets.md):
 # RAFT5FS_CLUSTER names the directory that holds cluster.conf and
 # secrets/. Secret files there are sops-encrypted (*.sops). `open_secrets`
 # decrypts them into a temporary directory in memory, which is deleted

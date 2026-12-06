@@ -12,11 +12,11 @@
 #                                     change nothing; say what would
 #                                     change and what would restart
 #
-# --bootstrap is for creating the cluster (see README.md): the first node
-# starts with the first administrator's login. After the cluster is
-# bootstrapped, install the node again without the flag, which removes that
-# login. --no-check does not wait for each node to serve, which cannot
-# happen before the cluster is bootstrapped.
+# --bootstrap is for creating the cluster (see docs/admin/cluster-setup.md):
+# the first node starts with the first administrator's login. After the
+# cluster is bootstrapped, install the node again without the flag, which
+# removes that login. --no-check does not wait for each node to serve,
+# which cannot happen before the cluster is bootstrapped.
 . "$(dirname "$0")/lib.sh"
 
 flag=""
