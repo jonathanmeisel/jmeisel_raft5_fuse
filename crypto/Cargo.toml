@@ -9,6 +9,13 @@ raft5fs-wire = { workspace = true }
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 chacha20poly1305 = "0.10"
 crypto_box = { version = "0.9", features = ["seal", "chacha20"] }
+# X25519 exchanges and XEdDSA, beside crypto_box (which uses it too).
+curve25519-dalek = { version = "4", features = ["digest"] }
+# The post-quantum algorithms (see `pq`). Without their own randomness:
+# the seeds come from `OsRng` here.
+ml-dsa = { version = "0.1.3", default-features = false, features = ["zeroize"] }
+ml-kem = { version = "0.3.7", default-features = false, features = ["zeroize"] }
+slh-dsa = { version = "0.2.0", default-features = false, features = ["zeroize"] }
 hkdf = "0.12"
 hmac = "0.12"
 sha2 = "0.10"

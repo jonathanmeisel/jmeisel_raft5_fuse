@@ -20,11 +20,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use raft5fs_crypto::identity::{Introduced, PUBLIC_KEY_LEN, seal_introduction};
+use raft5fs_crypto::identity::{Introduced, PublicKey, seal_introduction};
 use raft5fs_crypto::invitation::new_invite_secret;
 use raft5fs_crypto::pins::{PendingInvite, PinEntry, PinSource};
 use raft5fs_proto::errno;
-use raft5fs_proto::invite::{Introduction as InviteIntroduction, Invite};
+use raft5fs_proto::invite::{Introduction as InviteIntroduction, Invite, InviterKey};
 use raft5fs_proto::types::{Caps, FsError};
 
 use super::Vault;
@@ -99,7 +99,7 @@ impl Vault {
         }
         invite.introduction = Some(InviteIntroduction {
             inviter: self.remote.username().to_string(),
-            inviter_key: self.identity.public_key(),
+            inviter_key: inviter_key(self.identity.public_key()),
             secret,
         });
         Some(invite.encode())
@@ -110,7 +110,7 @@ impl Vault {
     /// and trusts nothing, if the servers give another key for the inviter.
     pub async fn accept_invitation(&self, intro: &InviteIntroduction) -> Result<(), FsError> {
         let served = self.served_key(&intro.inviter).await?;
-        if served != intro.inviter_key {
+        if inviter_key(&served) != intro.inviter_key {
             return Err(FsError::new(
                 errno::EPERM,
                 format!(
@@ -175,7 +175,7 @@ impl Vault {
 
     /// After a safety code check of `user`: records that this account
     /// checked `key` itself, and shares it, as `share_pins` does.
-    pub(super) async fn share_checked(&self, user: &str, key: [u8; PUBLIC_KEY_LEN]) {
+    pub(super) async fn share_checked(&self, user: &str, key: PublicKey) {
         let introducer = self.pin_details(user).is_some_and(|d| d.introducer);
         let entry = PinEntry {
             user: user.to_string(),
@@ -272,47 +272,64 @@ impl Vault {
         before: &BTreeMap<String, PinEntry>,
         merged: &BTreeMap<String, PinEntry>,
     ) -> Vec<Introduction> {
-        let checked: Vec<(&String, [u8; PUBLIC_KEY_LEN])> = merged
+        let checked: Vec<(&String, PublicKey)> = merged
             .values()
             .filter(|e| e.user != me)
             .filter_map(|e| Some((&e.user, first_hand(e)?)))
             .collect();
         let mut out: BTreeMap<(String, String), Introduction> = BTreeMap::new();
-        let mut add =
-            |recipient: &str, recipient_key: [u8; PUBLIC_KEY_LEN], subject: &str, key, replaces| {
-                let sealed = seal_introduction(
-                    &self.identity,
-                    me,
-                    &recipient_key,
-                    &Introduced {
-                        subject: subject.to_string(),
-                        key,
-                        replaces,
-                    },
-                );
-                out.insert(
-                    (recipient.to_string(), subject.to_string()),
-                    Introduction {
-                        recipient: recipient.to_string(),
-                        subject: subject.to_string(),
-                        introducer: String::new(),
-                        sealed,
-                    },
-                );
+        let mut add = |recipient: &str,
+                       recipient_key: &PublicKey,
+                       subject: &str,
+                       key: &PublicKey,
+                       replaces| {
+            // A legacy introduction can't name a post-quantum key: the
+            // recipient compares safety codes for it.
+            let Ok(sealed) = seal_introduction(
+                &self.identity,
+                me,
+                recipient_key,
+                &Introduced {
+                    subject: subject.to_string(),
+                    key: key.clone(),
+                    replaces,
+                },
+            ) else {
+                return;
             };
-        for &(new, new_key) in &checked {
-            let old = before.get(new).and_then(|e| e.key);
-            if old == Some(new_key) {
+            out.insert(
+                (recipient.to_string(), subject.to_string()),
+                Introduction {
+                    recipient: recipient.to_string(),
+                    subject: subject.to_string(),
+                    introducer: String::new(),
+                    sealed,
+                },
+            );
+        };
+        for (new, new_key) in &checked {
+            let old = before.get(*new).and_then(|e| e.key.clone());
+            if old.as_ref() == Some(new_key) {
                 continue;
             }
-            for &(other, other_key) in &checked {
+            for (other, other_key) in &checked {
                 if other == new {
                     continue;
                 }
-                add(other, other_key, new, new_key, old);
+                add(other, other_key, new, new_key, old.clone());
                 add(new, new_key, other, other_key, None);
             }
         }
         out.into_values().collect()
+    }
+}
+
+/// How an invitation names `key`: a legacy key as it is, so that older
+/// clients still read the invitation; a bundle by its SHA-256.
+fn inviter_key(key: &PublicKey) -> InviterKey {
+    if key.is_legacy() {
+        InviterKey::Legacy(*key.x25519())
+    } else {
+        InviterKey::Digest(key.digest())
     }
 }

@@ -22,9 +22,13 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
 use crate::wire::{Reader, put, put_u32};
 
-/// Version 1 has no introduction. Version 2 is version 1 and then one.
+/// Version 1 has no introduction. Version 2 is version 1 and then one,
+/// with the inviter's legacy key. Version 3 has the SHA-256 of the
+/// inviter's post-quantum key bundle in its place, which is much shorter
+/// than the bundle.
 const PREFIX: &str = "raft5fs-invite:1:";
 const PREFIX_2: &str = "raft5fs-invite:2:";
+const PREFIX_3: &str = "raft5fs-invite:3:";
 
 /// What an invitation holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,9 +50,18 @@ pub struct Invite {
 pub struct Introduction {
     /// The inviter's account, and its public key.
     pub inviter: String,
-    pub inviter_key: [u8; 32],
+    pub inviter_key: InviterKey,
     /// What the new user's client proves its key with.
     pub secret: [u8; 32],
+}
+
+/// How an invitation names the inviter's public key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InviterKey {
+    /// A legacy key: X25519 alone, as it is.
+    Legacy([u8; 32]),
+    /// The SHA-256 of a key bundle's encoding.
+    Digest([u8; 32]),
 }
 
 impl Invite {
@@ -70,9 +83,13 @@ impl Invite {
             None => PREFIX,
             Some(intro) => {
                 put(&mut out, intro.inviter.as_bytes());
-                put(&mut out, &intro.inviter_key);
+                let (key, prefix) = match &intro.inviter_key {
+                    InviterKey::Legacy(key) => (key, PREFIX_2),
+                    InviterKey::Digest(digest) => (digest, PREFIX_3),
+                };
+                put(&mut out, key);
                 put(&mut out, &intro.secret);
-                PREFIX_2
+                prefix
             }
         };
         format!("{prefix}{}", URL_SAFE_NO_PAD.encode(out))
@@ -82,10 +99,13 @@ impl Invite {
     /// around it is allowed. Anything else is refused, with the reason.
     pub fn decode(line: &str) -> Result<Self, String> {
         let line = line.trim();
-        let (body, introduced) = match (line.strip_prefix(PREFIX), line.strip_prefix(PREFIX_2)) {
-            (Some(body), _) => (body, false),
-            (_, Some(body)) => (body, true),
-            _ => {
+        let found = [PREFIX, PREFIX_2, PREFIX_3]
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, prefix)| Some((line.strip_prefix(prefix)?, i + 1)));
+        let (body, version) = match found {
+            Some(found) => found,
+            None => {
                 return Err(if line.starts_with("raft5fs-invite:") {
                     "this invitation is for another version of raft5fs".to_string()
                 } else {
@@ -106,13 +126,17 @@ impl Invite {
         let servers = (0..count).map(|_| r.string()).collect::<Result<_, _>>()?;
         let name = r.string()?;
         let ca = r.bytes()?.to_vec();
-        let introduction = if introduced {
+        let introduction = if version >= 2 {
             let inviter = r.string()?;
             crate::types::check_username(&inviter).map_err(|e| e.message)?;
             let garbled = r.garbled();
+            let key = r.bytes()?.try_into().map_err(|_| garbled)?;
             Some(Introduction {
                 inviter,
-                inviter_key: r.bytes()?.try_into().map_err(|_| garbled)?,
+                inviter_key: match version {
+                    2 => InviterKey::Legacy(key),
+                    _ => InviterKey::Digest(key),
+                },
                 secret: r.bytes()?.try_into().map_err(|_| garbled)?,
             })
         } else {
@@ -185,7 +209,7 @@ mod tests {
         Invite {
             introduction: Some(Introduction {
                 inviter: "alice".into(),
-                inviter_key: [4; 32],
+                inviter_key: InviterKey::Legacy([4; 32]),
                 secret: [5; 32],
             }),
             ..invite()
@@ -201,6 +225,13 @@ mod tests {
                 ..invite()
             },
             introduced(),
+            Invite {
+                introduction: Some(Introduction {
+                    inviter_key: InviterKey::Digest([6; 32]),
+                    ..introduced().introduction.unwrap()
+                }),
+                ..invite()
+            },
         ] {
             let line = i.encode();
             assert!(!line.contains(char::is_whitespace));
@@ -225,7 +256,7 @@ mod tests {
         let bad_inviter = Invite {
             introduction: Some(Introduction {
                 inviter: "x\nalice".into(),
-                inviter_key: [4; 32],
+                inviter_key: InviterKey::Legacy([4; 32]),
                 secret: [5; 32],
             }),
             ..invite()

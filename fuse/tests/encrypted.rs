@@ -47,7 +47,7 @@ fn enrol_with(
     name: &str,
     code: &str,
     password: &str,
-) -> Result<[u8; 32], raft5fs_core::FsError> {
+) -> Result<raft5fs_crypto::identity::PublicKey, raft5fs_core::FsError> {
     h.runtime.block_on(Remote::enrol(
         &h.addresses(),
         Some(support::fs_tls()),
@@ -153,14 +153,14 @@ fn a_password_change_keeps_the_key_pair() {
     h.add_user("alice");
     let old = support::password("alice");
     let remote = try_connect(&h, "alice", &old).unwrap();
-    let key = remote.identity().unwrap().public_key();
+    let key = remote.identity().unwrap().public_key().clone();
 
     h.runtime
         .block_on(remote.change_password("new password", KdfParams::TESTING))
         .unwrap();
     assert!(try_connect(&h, "alice", &old).is_err());
     let after = try_connect(&h, "alice", "new password").unwrap();
-    assert_eq!(after.identity().unwrap().public_key(), key);
+    assert_eq!(after.identity().unwrap().public_key(), &key);
 }
 
 #[test]

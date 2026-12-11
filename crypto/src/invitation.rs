@@ -16,7 +16,7 @@ use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
-use crate::identity::PUBLIC_KEY_LEN;
+use crate::identity::PublicKey;
 use crate::put_bytes;
 
 /// The length of an invitation's secret and of a proof.
@@ -38,7 +38,7 @@ pub fn invite_proof(
     secret: &[u8; INVITE_SECRET_LEN],
     user: &str,
     inviter: &str,
-    public_key: &[u8; PUBLIC_KEY_LEN],
+    public_key: &PublicKey,
 ) -> [u8; INVITE_PROOF_LEN] {
     let hkdf = hkdf::Hkdf::<Sha256>::new(None, secret);
     let mut key = zeroize::Zeroizing::new([0; 32]);
@@ -48,7 +48,8 @@ pub fn invite_proof(
     let mut msg = DOMAIN.to_vec();
     put_bytes(&mut msg, user.as_bytes());
     put_bytes(&mut msg, inviter.as_bytes());
-    msg.extend_from_slice(public_key);
+    // The key is the last field, so its length needs no prefix.
+    msg.extend_from_slice(public_key.as_bytes());
     mac.update(&msg);
     mac.finalize().into_bytes().into()
 }
@@ -59,7 +60,7 @@ pub fn check_invite_proof(
     secret: &[u8; INVITE_SECRET_LEN],
     user: &str,
     inviter: &str,
-    public_key: &[u8; PUBLIC_KEY_LEN],
+    public_key: &PublicKey,
     proof: &[u8],
 ) -> bool {
     let expected = invite_proof(secret, user, inviter, public_key);
@@ -73,7 +74,7 @@ mod tests {
     #[test]
     fn a_proof_checks_only_for_its_own_values() {
         let secret = new_invite_secret();
-        let key = [7; PUBLIC_KEY_LEN];
+        let key = PublicKey::legacy([7; 32]);
         let proof = invite_proof(&secret, "carol", "alice", &key);
         assert!(check_invite_proof(&secret, "carol", "alice", &key, &proof));
         assert!(!check_invite_proof(
@@ -89,7 +90,7 @@ mod tests {
             &secret,
             "carol",
             "alice",
-            &[8; PUBLIC_KEY_LEN],
+            &PublicKey::legacy([8; 32]),
             &proof
         ));
         assert!(!check_invite_proof(
@@ -107,7 +108,7 @@ mod tests {
     #[test]
     fn names_are_bound_with_their_lengths() {
         let secret = new_invite_secret();
-        let key = [7; PUBLIC_KEY_LEN];
+        let key = PublicKey::legacy([7; 32]);
         let proof = invite_proof(&secret, "carol", "alice", &key);
         assert!(!check_invite_proof(&secret, "ca", "rolalice", &key, &proof));
     }

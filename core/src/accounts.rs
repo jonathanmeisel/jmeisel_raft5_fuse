@@ -33,7 +33,7 @@
 //! or store anything under it (`refuse_link`).
 
 use raft5_client::{Client, Consistency, Error as KvError, Transaction};
-use raft5fs_crypto::identity::PUBLIC_KEY_LEN;
+use raft5fs_crypto::identity::LEGACY_KEY_LEN as PUBLIC_KEY_LEN;
 use raft5fs_crypto::password::{
     KdfParams, SALT_LEN, check_verifier, enrolment_code_hash, new_enrolment_code,
 };

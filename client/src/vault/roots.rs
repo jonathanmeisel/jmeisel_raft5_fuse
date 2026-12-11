@@ -292,13 +292,15 @@ impl Vault {
     /// `/` puts it in a group. This changes nothing for anyone else.
     pub async fn relabel(&self, ino: u64, label: &OsStr) -> Result<(), FsError> {
         check_new_label(label)?;
+        let me = self.remote.username();
         let sealed = seal_signed_label(
             &self.identity,
-            self.remote.username(),
-            &self.identity.public_key(),
+            me,
+            self.identity.public_key(),
             ino,
             os_bytes::bytes(label),
-        );
+        )
+        .map_err(unsealable(me))?;
         self.remote.set_grant_label(ino, sealed).await?;
         self.read_roots().await
     }
@@ -311,7 +313,7 @@ impl Vault {
         {
             if signer == self.remote.username() {
                 let me = self.identity.public_key();
-                if let Ok(text) = self.identity.open_signed_label(&me, ino, sealed) {
+                if let Ok(text) = self.identity.open_signed_label(me, ino, sealed) {
                     return Some((text, LabelSource::Me));
                 }
             }
@@ -398,7 +400,8 @@ impl Vault {
             if !sign {
                 continue;
             }
-            let sealed = seal_signed_label(&self.identity, me, &own, grant.ino, &text);
+            let sealed = seal_signed_label(&self.identity, me, own, grant.ino, &text)
+                .map_err(unsealable(me))?;
             match self.remote.set_grant_label(grant.ino, sealed).await {
                 // Revoked in the meantime.
                 Err(e) if e.errno == errno::ENOENT => {}
@@ -439,16 +442,18 @@ impl Vault {
         let (record, key) = NodeKeys::create(ino, None);
         let me = self.identity.public_key();
         let username = self.remote.username();
-        let sealed_key = seal_grant(&self.identity, username, &me, ino, record.version, &key);
+        let sealed_key = seal_grant(&self.identity, username, me, ino, record.version, &key)
+            .map_err(unsealable(username))?;
         let sealed_label =
-            seal_signed_label(&self.identity, username, &me, ino, os_bytes::bytes(label));
+            seal_signed_label(&self.identity, username, me, ino, os_bytes::bytes(label))
+                .map_err(unsealable(username))?;
         let sealed_grantees = seal_grantees(
             &key,
             record.version,
             ino,
             &[GranteeEntry {
                 user: username.to_string(),
-                public_key: me,
+                public_key: me.clone(),
                 writable: true,
                 link_secret: None,
             }],

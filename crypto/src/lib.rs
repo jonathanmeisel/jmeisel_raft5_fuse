@@ -32,6 +32,7 @@ pub mod local;
 pub mod node;
 pub mod password;
 pub mod pins;
+pub mod pq;
 mod wordlist;
 
 use std::fmt;

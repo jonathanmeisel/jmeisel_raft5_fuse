@@ -12,7 +12,7 @@ use super::*;
 /// (`check_username`) before it writes it to the blob. A name with a line
 /// break could otherwise add a line that pins a key for a different user.
 pub struct KnownKeys {
-    keys: Mutex<HashMap<String, [u8; PUBLIC_KEY_LEN]>>,
+    keys: Mutex<HashMap<String, PublicKey>>,
     pub(super) store: Arc<dyn Store>,
     pub(super) name: String,
 }
@@ -79,13 +79,15 @@ impl KnownKeys {
     /// The key pinned for `user`, if there is one. If no key is known in
     /// memory, this reads the store again, because `raft5fs trust` can add
     /// a pin while a mount runs. If the blob is now bad, this adds nothing.
-    pub fn pinned(&self, user: &str) -> Option<[u8; PUBLIC_KEY_LEN]> {
+    pub fn pinned(&self, user: &str) -> Option<PublicKey> {
         let mut keys = self.keys.lock().unwrap();
         if let Some(key) = keys.get(user) {
-            return Some(*key);
+            return Some(key.clone());
         }
-        let key = *read_pins(self.store.as_ref(), &self.name).ok()?.get(user)?;
-        keys.insert(user.to_string(), key);
+        let key = read_pins(self.store.as_ref(), &self.name)
+            .ok()?
+            .remove(user)?;
+        keys.insert(user.to_string(), key.clone());
         Some(key)
     }
 
@@ -94,13 +96,10 @@ impl KnownKeys {
     /// - Returns `key` if it matches the pin.
     /// - If no key is pinned, pins `key` (also in the store) and returns
     ///   it.
-    /// - Returns `EPERM` if a different key is pinned, and `EIO` if `key`
-    ///   has the wrong length.
-    pub fn check(&self, user: &str, key: &[u8]) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    /// - Returns `EPERM` if a different key is pinned.
+    pub fn check(&self, user: &str, key: &PublicKey) -> Result<PublicKey, FsError> {
         check_username(user)?;
-        let key: [u8; PUBLIC_KEY_LEN] = key
-            .try_into()
-            .map_err(|_| FsError::new(errno::EIO, format!("{user}'s public key is malformed")))?;
+        let key = key.clone();
         // Another process could have pinned this user in the store.
         self.pinned(user);
         let mut keys = self.keys.lock().unwrap();
@@ -125,7 +124,7 @@ impl KnownKeys {
                         ),
                     )
                 })?;
-                keys.insert(user.to_string(), key);
+                keys.insert(user.to_string(), key.clone());
                 Ok(key)
             }
         }
@@ -133,25 +132,25 @@ impl KnownKeys {
 
     /// Adds a `user key` line to the blob, under the store's lock so that
     /// another process's pin made at the same time is kept.
-    fn append_pin(&self, user: &str, key: &[u8]) -> std::io::Result<()> {
+    fn append_pin(&self, user: &str, key: &PublicKey) -> std::io::Result<()> {
         crate::store::locked(self.store.as_ref(), &self.lock_name(), || {
             let mut data = self.store.load(&self.name)?.unwrap_or_default();
             if !data.is_empty() && !data.ends_with(b"\n") {
                 data.push(b'\n');
             }
-            data.extend_from_slice(format!("{user} {}\n", to_hex(key)).as_bytes());
+            data.extend_from_slice(format!("{user} {}\n", to_hex(key.as_bytes())).as_bytes());
             self.store.save(&self.name, &data)
         })
     }
 
     /// Every pinned key, by user name, sorted by name.
-    pub fn entries(&self) -> Vec<(String, [u8; PUBLIC_KEY_LEN])> {
+    pub fn entries(&self) -> Vec<(String, PublicKey)> {
         let mut entries: Vec<_> = self
             .keys
             .lock()
             .unwrap()
             .iter()
-            .map(|(user, key)| (user.clone(), *key))
+            .map(|(user, key)| (user.clone(), key.clone()))
             .collect();
         entries.sort();
         entries
@@ -165,13 +164,13 @@ impl KnownKeys {
     /// Pins `key` for `user`, in place of any key pinned before. Only for
     /// a key this account checked: `sync_pins` uses it for what its other
     /// devices trust.
-    pub(crate) fn set(&self, user: &str, key: &[u8; PUBLIC_KEY_LEN]) -> std::io::Result<()> {
+    pub(crate) fn set(&self, user: &str, key: &PublicKey) -> std::io::Result<()> {
         self.rewrite(user, Some(key))
     }
 
     /// Every pinned key, including those that another process pinned in
     /// the store since this one loaded it.
-    pub fn all(&self) -> HashMap<String, [u8; PUBLIC_KEY_LEN]> {
+    pub fn all(&self) -> HashMap<String, PublicKey> {
         let mut keys = self.keys.lock().unwrap();
         if let Ok(stored) = read_pins(self.store.as_ref(), &self.name) {
             for (other, key) in stored {
@@ -183,7 +182,7 @@ impl KnownKeys {
 
     /// Sets (`Some`) or removes (`None`) `user`'s pin, and writes the whole
     /// blob again.
-    fn rewrite(&self, user: &str, key: Option<&[u8; PUBLIC_KEY_LEN]>) -> std::io::Result<()> {
+    fn rewrite(&self, user: &str, key: Option<&PublicKey>) -> std::io::Result<()> {
         check_username(user).map_err(|e| std::io::Error::other(e.message))?;
         let mut keys = self.keys.lock().unwrap();
         crate::store::locked(self.store.as_ref(), &self.lock_name(), || {
@@ -194,14 +193,14 @@ impl KnownKeys {
                 }
             }
             match key {
-                Some(key) => keys.insert(user.to_string(), *key),
+                Some(key) => keys.insert(user.to_string(), key.clone()),
                 None => keys.remove(user),
             };
             let mut users: Vec<_> = keys.iter().collect();
             users.sort();
             let text: String = users
                 .into_iter()
-                .map(|(user, key)| format!("{user} {}\n", to_hex(key)))
+                .map(|(user, key)| format!("{user} {}\n", to_hex(key.as_bytes())))
                 .collect();
             self.store.save(&self.name, text.as_bytes())
         })
@@ -213,7 +212,7 @@ impl KnownKeys {
 pub(super) fn read_pins(
     store: &dyn Store,
     name: &str,
-) -> std::io::Result<HashMap<String, [u8; PUBLIC_KEY_LEN]>> {
+) -> std::io::Result<HashMap<String, PublicKey>> {
     let bad = |n: usize, why: &str| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -239,7 +238,10 @@ pub(super) fn read_pins(
         };
         check_username(user).map_err(|e| bad(n, &e.message))?;
         let key = from_hex(hex).ok_or_else(|| bad(n, "not a public key"))?;
-        if keys.insert(user.to_string(), key).is_some_and(|k| k != key) {
+        if keys
+            .insert(user.to_string(), key.clone())
+            .is_some_and(|k| k != key)
+        {
             return Err(bad(n, &format!("a second, different key for {user}")));
         }
     }
@@ -249,44 +251,38 @@ pub(super) fn read_pins(
 pub(super) use raft5fs_wire::hex as to_hex;
 
 /// A public key, in hex.
-pub(super) fn from_hex(text: &str) -> Option<[u8; PUBLIC_KEY_LEN]> {
-    raft5fs_wire::from_hex(text)?.try_into().ok()
+pub(super) fn from_hex(text: &str) -> Option<PublicKey> {
+    PublicKey::from_bytes(&raft5fs_wire::from_hex(text)?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn k(byte: u8) -> PublicKey {
+        PublicKey::legacy([byte; 32])
+    }
+
     fn check_pins_survive_a_reload(open: impl Fn() -> KnownKeys) {
         let known = open();
-        known.check("alice", &[1; 32]).unwrap();
-        known.check("bob", &[2; 32]).unwrap();
+        known.check("alice", &k(1)).unwrap();
+        known.check("bob", &k(2)).unwrap();
 
         let again = open();
-        again.check("alice", &[1; 32]).unwrap();
-        assert_eq!(
-            again.check("alice", &[9; 32]).unwrap_err().errno,
-            errno::EPERM
-        );
-        assert_eq!(
-            again.check("alice", &[1; 31]).unwrap_err().errno,
-            errno::EIO
-        );
+        again.check("alice", &k(1)).unwrap();
+        assert_eq!(again.check("alice", &k(9)).unwrap_err().errno, errno::EPERM);
 
         // A pin made through another handle reaches this one.
         let other = open();
-        known.check("carol", &[4; 32]).unwrap();
-        assert_eq!(other.pinned("carol"), Some([4; 32]));
+        known.check("carol", &k(4)).unwrap();
+        assert_eq!(other.pinned("carol"), Some(k(4)));
 
         // Forgetting keeps pins that another handle added since.
         again.forget("alice").unwrap();
         let after = open();
-        assert_eq!(after.pinned("carol"), Some([4; 32]));
-        after.check("alice", &[9; 32]).unwrap();
-        assert_eq!(
-            after.check("bob", &[3; 32]).unwrap_err().errno,
-            errno::EPERM
-        );
+        assert_eq!(after.pinned("carol"), Some(k(4)));
+        after.check("alice", &k(9)).unwrap();
+        assert_eq!(after.check("bob", &k(3)).unwrap_err().errno, errno::EPERM);
     }
 
     #[test]
@@ -312,9 +308,7 @@ mod tests {
                 let known = KnownKeys::open(Arc::clone(&store), "pins").unwrap();
                 std::thread::spawn(move || {
                     for i in 0..10u8 {
-                        known
-                            .check(&format!("u{t}x{i}"), &[t * 10 + i; 32])
-                            .unwrap();
+                        known.check(&format!("u{t}x{i}"), &k(t * 10 + i)).unwrap();
                     }
                 })
             })
@@ -334,14 +328,14 @@ mod tests {
         let known = KnownKeys::load(file.clone()).unwrap();
         let forged = format!("x\nbob {}\ny", to_hex(&[7; 32]));
         assert_eq!(
-            known.check(&forged, &[1; 32]).unwrap_err().errno,
+            known.check(&forged, &k(1)).unwrap_err().errno,
             errno::EINVAL
         );
         assert!(known.forget(&forged).is_err());
-        known.check("bob", &[2; 32]).unwrap();
+        known.check("bob", &k(2)).unwrap();
         assert_eq!(
             KnownKeys::load(file.clone()).unwrap().pinned("bob"),
-            Some([2; 32])
+            Some(k(2))
         );
         // Only the owner can read the file.
         use std::os::unix::fs::PermissionsExt;
@@ -373,7 +367,7 @@ mod tests {
         std::fs::write(&file, format!("{}\n{}", line("bob", 1), line("bob", 1))).unwrap();
         assert_eq!(
             KnownKeys::load(file.clone()).unwrap().pinned("bob"),
-            Some([1; 32])
+            Some(k(1))
         );
         let _ = std::fs::remove_file(&file);
     }

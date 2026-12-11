@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use raft5fs_crypto::identity::{Identity, PUBLIC_KEY_LEN};
+use raft5fs_crypto::identity::{Identity, PublicKey};
 use raft5fs_crypto::invitation::check_invite_proof;
 use raft5fs_crypto::pins::{PendingInvite, PinEntry, PinList, PinSource};
 use raft5fs_proto::types::LINK_PREFIX;
@@ -25,7 +25,7 @@ use crate::remote::Introduction;
 /// How long an invitation stays open: as long as its enrollment code.
 pub(super) const INVITE_LIFETIME_SECS: u64 = 14 * 24 * 60 * 60;
 
-type Keys = HashMap<String, [u8; PUBLIC_KEY_LEN]>;
+type Keys = HashMap<String, PublicKey>;
 
 /// What a user enrolled with, as the servers say. A user the servers
 /// couldn't be asked about is missing, and their invitation waits.
@@ -52,6 +52,9 @@ pub(super) struct Inputs<'a> {
     pub invites: Vec<PendingInvite>,
     /// Whether this device has signed its old labels.
     pub labels_signed: bool,
+    /// The lowest suite this device makes or opens. The list keeps the
+    /// highest that any device set.
+    pub min_suite: u8,
     pub enrollments: &'a HashMap<String, Enrollment>,
     pub inbox: &'a [Introduction],
     /// Opens introductions.
@@ -76,6 +79,7 @@ pub(super) struct Merged {
     pub entries: BTreeMap<String, PinEntry>,
     pub invites: Vec<PendingInvite>,
     pub labels_signed: bool,
+    pub min_suite: u8,
     /// The new list's counter, if it must be stored; `None` if the servers'
     /// copy needs no change.
     pub store_as: Option<u64>,
@@ -96,7 +100,7 @@ pub(super) fn local_changes(base: Option<&Keys>, local: &Keys, now: u64) -> Vec<
         .filter(|user| base.get(*user) != local.get(*user))
         .map(|user| PinEntry {
             user: user.clone(),
-            key: local.get(user).copied(),
+            key: local.get(user).cloned(),
             at: now,
             source: PinSource::Checked,
             introducer: false,
@@ -151,7 +155,7 @@ pub(super) fn merge(i: Inputs<'_>, changes: &[PinEntry]) -> Merged {
         for (user, key) in i.local {
             merged.entry(user.clone()).or_insert_with(|| PinEntry {
                 user: user.clone(),
-                key: Some(*key),
+                key: Some(key.clone()),
                 at: i.now,
                 source: PinSource::Checked,
                 introducer: false,
@@ -180,15 +184,18 @@ pub(super) fn merge(i: Inputs<'_>, changes: &[PinEntry]) -> Merged {
     // one.
     let uncounted = i.stored.counter == 0 && !i.stored_empty;
     let labels_signed = i.stored.labels_signed || i.labels_signed;
+    let min_suite = i.stored.floor.max(i.min_suite);
     let changed = merged != before
         || invites != i.stored.invites
         || uncounted
-        || labels_signed != i.stored.labels_signed;
+        || labels_signed != i.stored.labels_signed
+        || min_suite != i.stored.floor;
     Merged {
         before,
         entries: merged,
         invites,
         labels_signed,
+        min_suite,
         store_as: changed.then(|| i.stored.counter.max(i.floor) + 1),
         found,
     }
@@ -197,11 +204,11 @@ pub(super) fn merge(i: Inputs<'_>, changes: &[PinEntry]) -> Merged {
 /// Whether `entry` is a key this account checked itself, of a person (not a
 /// public link). Only those are introduced to others, and only those can be
 /// introducers.
-pub(super) fn first_hand(entry: &PinEntry) -> Option<[u8; PUBLIC_KEY_LEN]> {
+pub(super) fn first_hand(entry: &PinEntry) -> Option<PublicKey> {
     if entry.user.starts_with(LINK_PREFIX) || !entry.source.first_hand() {
         return None;
     }
-    entry.key
+    entry.key.clone()
 }
 
 /// Checks each open invitation in `invites` against what its user enrolled
@@ -305,11 +312,11 @@ fn take_introductions(
             }
         };
         found.done.push(item.clone());
-        let pinned = merged.get(&item.subject).and_then(|e| e.key);
+        let pinned = merged.get(&item.subject).and_then(|e| e.key.as_ref());
         let take = match pinned {
             None => true,
-            Some(key) if key == opened.key => false,
-            Some(key) if opened.replaces == Some(key) => true,
+            Some(key) if *key == opened.key => false,
+            Some(key) if opened.replaces.as_ref() == Some(key) => true,
             Some(_) => {
                 found.warnings.push(format!(
                     "{} says {} has a key that isn't the one you trust for them; \
@@ -346,10 +353,14 @@ mod tests {
 
     const NOW: u64 = 1_800_000_000;
 
+    fn k(byte: u8) -> PublicKey {
+        PublicKey::legacy([byte; 32])
+    }
+
     fn pin(user: &str, key: u8, at: u64, source: PinSource, introducer: bool) -> PinEntry {
         PinEntry {
             user: user.into(),
-            key: Some([key; PUBLIC_KEY_LEN]),
+            key: Some(k(key)),
             at,
             source,
             introducer,
@@ -374,7 +385,7 @@ mod tests {
         fn new(stored: Vec<PinEntry>) -> Self {
             let local: Keys = stored
                 .iter()
-                .filter_map(|e| Some((e.user.clone(), e.key?)))
+                .filter_map(|e| Some((e.user.clone(), e.key.clone()?)))
                 .collect();
             Case {
                 me: Identity::generate(),
@@ -407,6 +418,7 @@ mod tests {
                     explicit: &self.explicit,
                     invites: self.invites.clone(),
                     labels_signed: false,
+                    min_suite: 0,
                     enrollments: &self.enrollments,
                     inbox: &self.inbox,
                     identity: &self.me,
@@ -430,11 +442,11 @@ mod tests {
         let mut case = Case::new(vec![pin("bob", 2, 10, PinSource::Checked, false)]);
         case.explicit = vec![pin("bob", 3, 20, PinSource::Checked, true)];
         let merged = case.run();
-        assert_eq!(merged.entries["bob"].key, Some([3; PUBLIC_KEY_LEN]));
+        assert_eq!(merged.entries["bob"].key, Some(k(3)));
         assert_eq!(merged.store_as, Some(5));
         // An older change than the servers' copy loses.
         case.explicit = vec![pin("bob", 3, 5, PinSource::Checked, true)];
-        assert_eq!(case.run().entries["bob"].key, Some([2; PUBLIC_KEY_LEN]));
+        assert_eq!(case.run().entries["bob"].key, Some(k(2)));
     }
 
     #[test]
@@ -445,11 +457,11 @@ mod tests {
         assert_eq!(case.run().entries["bob"].source, PinSource::Invited);
         // A new key for bob, checked here: checked, still an introducer.
         case.base = Some(case.local.clone());
-        case.local.insert("bob".into(), [7; PUBLIC_KEY_LEN]);
+        case.local.insert("bob".into(), k(7));
         let bob = &case.run().entries["bob"];
         assert_eq!(
-            (bob.key, &bob.source, bob.introducer),
-            (Some([7; PUBLIC_KEY_LEN]), &PinSource::Checked, true)
+            (bob.key.clone(), &bob.source, bob.introducer),
+            (Some(k(7)), &PinSource::Checked, true)
         );
     }
 
@@ -461,18 +473,18 @@ mod tests {
             secret: Some(secret),
             at,
         };
-        let key = [5; PUBLIC_KEY_LEN];
+        let key = k(5);
         let mut case = Case::new(Vec::new());
         case.invites = vec![open(NOW - 10)];
         case.enrollments.insert(
             "carol".into(),
             Enrollment::Enrolled {
-                key: key.to_vec(),
+                key: key.as_bytes().to_vec(),
                 proof: invite_proof(&secret, "carol", "me", &key).to_vec(),
             },
         );
         let merged = case.run();
-        assert_eq!(merged.entries["carol"].key, Some(key));
+        assert_eq!(merged.entries["carol"].key, Some(key.clone()));
         assert_eq!(merged.entries["carol"].source, PinSource::Invited);
         assert_eq!(merged.invites[0].secret, None, "closed");
 
@@ -480,7 +492,7 @@ mod tests {
         case.enrollments.insert(
             "carol".into(),
             Enrollment::Enrolled {
-                key: [6; PUBLIC_KEY_LEN].to_vec(),
+                key: k(6).as_bytes().to_vec(),
                 proof: invite_proof(&secret, "carol", "me", &key).to_vec(),
             },
         );
@@ -506,7 +518,7 @@ mod tests {
             recipient: "me".into(),
             subject: what.subject.clone(),
             introducer: by_name.into(),
-            sealed: seal_introduction(by, by_name, &to.public_key(), &what),
+            sealed: seal_introduction(by, by_name, to.public_key(), &what).unwrap(),
         }
     }
 
@@ -515,12 +527,12 @@ mod tests {
         let alice = Identity::generate();
         let mut case = Case::new(Vec::new());
         let alice_pin = |introducer| PinEntry {
-            key: Some(alice.public_key()),
+            key: Some(alice.public_key().clone()),
             ..pin("alice", 0, 10, PinSource::Checked, introducer)
         };
         let carol = |key, replaces| Introduced {
             subject: "carol".into(),
-            key: [key; PUBLIC_KEY_LEN],
+            key: k(key),
             replaces,
         };
         case.inbox = vec![introduction(&alice, "alice", &case.me, carol(3, None))];
@@ -547,21 +559,21 @@ mod tests {
         ];
         case.inbox = vec![introduction(&alice, "alice", &case.me, carol(4, None))];
         let merged = case.run();
-        assert_eq!(merged.entries["carol"].key, Some([3; PUBLIC_KEY_LEN]));
+        assert_eq!(merged.entries["carol"].key, Some(k(3)));
         assert_eq!(merged.found.warnings.len(), 1);
         case.inbox = vec![introduction(
             &alice,
             "alice",
             &case.me,
-            carol(4, Some([3; PUBLIC_KEY_LEN])),
+            carol(4, Some(k(3))),
         )];
-        assert_eq!(case.run().entries["carol"].key, Some([4; PUBLIC_KEY_LEN]));
+        assert_eq!(case.run().entries["carol"].key, Some(k(4)));
 
         // A box that someone else sealed in alice's name is dropped.
         let mallory = Identity::generate();
         case.inbox = vec![introduction(&mallory, "alice", &case.me, carol(4, None))];
         let merged = case.run();
-        assert_eq!(merged.entries["carol"].key, Some([3; PUBLIC_KEY_LEN]));
+        assert_eq!(merged.entries["carol"].key, Some(k(3)));
         assert_eq!(merged.found.done.len(), 1);
     }
 

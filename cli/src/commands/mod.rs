@@ -346,7 +346,7 @@ fn log_in_with(runtime: &Runtime, ctx: &Context, password: String) -> Result<Vau
 }
 
 /// A key's fingerprint as people read it: words, then hex.
-fn show_fingerprint(key: &[u8; raft5fs_crypto::identity::PUBLIC_KEY_LEN]) -> String {
+fn show_fingerprint(key: &raft5fs_crypto::identity::PublicKey) -> String {
     format!(
         "  {}\n  ({})",
         raft5fs_crypto::identity::fingerprint_words(key),

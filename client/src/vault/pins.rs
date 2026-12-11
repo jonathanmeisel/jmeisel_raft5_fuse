@@ -78,6 +78,7 @@ impl Vault {
                     explicit,
                     invites,
                     labels_signed,
+                    min_suite: self.identity.floor(),
                     enrollments: &enrollments,
                     inbox: &inbox,
                     identity: &self.identity,
@@ -89,6 +90,7 @@ impl Vault {
                 let list = PinList {
                     counter,
                     labels_signed: merged.labels_signed,
+                    floor: merged.min_suite,
                     entries: merged.entries.values().cloned().collect(),
                     invites: merged.invites.clone(),
                 };
@@ -126,6 +128,7 @@ impl Vault {
                 base: Some(self.known.all()),
             })
             .map_err(io)?;
+            self.identity.set_floor(merged.min_suite);
             // Grants from users trusted now open as trusted.
             if changed_here {
                 self.forget_all();

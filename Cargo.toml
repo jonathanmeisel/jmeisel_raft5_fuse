@@ -40,6 +40,20 @@ tokio-stream = { version = "0.1", features = ["net"] }
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+# The post-quantum signatures are slow unoptimized too: an SLH-DSA
+# signature takes seconds, not a tenth of one.
+[profile.dev.package.slh-dsa]
+opt-level = 3
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.ml-kem]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
 
 # The search models' maths is far too slow unoptimized: a debug `raft5fs
 # index` (the browser tests run one) would take minutes a file.

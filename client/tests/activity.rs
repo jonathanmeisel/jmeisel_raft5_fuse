@@ -70,7 +70,11 @@ fn changes_are_logged_with_who_made_them() {
     rt.block_on(me.grant(docs, "bob", true, OsStr::new("docs")))
         .unwrap();
     let bob = vault(&backend, "bob");
-    let my_key = connect(&backend, TESTER).identity().unwrap().public_key();
+    let my_key = connect(&backend, TESTER)
+        .identity()
+        .unwrap()
+        .public_key()
+        .clone();
     rt.block_on(bob.trust(TESTER, &fingerprint_words(&my_key)))
         .unwrap();
     for i in 0..3 {
@@ -283,7 +287,11 @@ fn shares_and_revokes_show_to_those_who_can_change_the_folder() {
     assert_eq!(shares(&lines(&backend, &me, docs)), expected);
     // Someone else who can change the folder sees them too.
     let bob = vault(&backend, "bob");
-    let my_key = connect(&backend, TESTER).identity().unwrap().public_key();
+    let my_key = connect(&backend, TESTER)
+        .identity()
+        .unwrap()
+        .public_key()
+        .clone();
     rt.block_on(bob.trust(TESTER, &fingerprint_words(&my_key)))
         .unwrap();
     assert_eq!(shares(&lines(&backend, &bob, docs)), expected);

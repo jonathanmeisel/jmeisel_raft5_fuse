@@ -22,9 +22,6 @@ use crate::wire::{Reader, put, put_u32};
 
 const PREFIX: &str = "raft5fs-link:1:";
 
-/// The length of a user's public key.
-pub const KEY_LEN: usize = 32;
-
 /// The most servers and pins that a link may hold, so a damaged link fails
 /// rather than asks for a huge allocation.
 const MAX_SERVERS: u32 = 64;
@@ -38,8 +35,9 @@ pub struct Link {
     pub tls_server_name: Option<String>,
     /// The CA certificate, in DER.
     pub ca: Vec<u8>,
-    /// Other users' pinned keys, by name.
-    pub pins: Vec<(String, [u8; KEY_LEN])>,
+    /// Other users' pinned keys, by name, each in the encoding the
+    /// servers keep (see raft5fs-crypto's `pq::PublicKey`).
+    pub pins: Vec<(String, Vec<u8>)>,
 }
 
 impl Link {
@@ -97,8 +95,7 @@ impl Link {
         for _ in 0..count {
             let pinned = r.string()?;
             crate::types::check_username(&pinned).map_err(|e| e.message)?;
-            let key: [u8; KEY_LEN] = r.bytes()?.try_into().map_err(|_| r.garbled())?;
-            pins.push((pinned, key));
+            pins.push((pinned, r.bytes()?.to_vec()));
         }
         if !r.is_empty() || ca.is_empty() {
             return Err(r.garbled().into());
@@ -124,7 +121,7 @@ mod tests {
             servers: vec!["https://fs1:27060".into(), "https://fs2:27060".into()],
             tls_server_name: Some("fs.example".into()),
             ca: vec![0x30, 0x82, 1, 2, 3],
-            pins: vec![("bob".into(), [7; KEY_LEN]), ("carol".into(), [9; KEY_LEN])],
+            pins: vec![("bob".into(), vec![7; 32]), ("carol".into(), vec![9; 40])],
         }
     }
 
@@ -162,7 +159,7 @@ mod tests {
     #[test]
     fn a_bad_pinned_name_is_refused() {
         let bad = Link {
-            pins: vec![("bob\nmallory".into(), [1; KEY_LEN])],
+            pins: vec![("bob\nmallory".into(), vec![1; 32])],
             ..link()
         };
         assert!(Link::decode(&bad.encode()).is_err());

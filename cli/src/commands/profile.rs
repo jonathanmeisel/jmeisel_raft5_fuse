@@ -5,6 +5,7 @@ use std::path::Path;
 use clap::Subcommand;
 use raft5fs_client::cli::{Profile, ca_id, config_dir, default_known_keys, install_profile};
 use raft5fs_client::vault::KnownKeys;
+use raft5fs_crypto::identity::PublicKey;
 use raft5fs_proto::invite::{der_to_pem, pem_to_der};
 use raft5fs_proto::link::Link;
 
@@ -58,7 +59,10 @@ fn export(base: &Path, name: &str) -> Result<String, String> {
     };
     let pins = KnownKeys::load(pins_path.clone())
         .map_err(|e| format!("cannot read the known keys in {}: {e}", pins_path.display()))?
-        .entries();
+        .entries()
+        .into_iter()
+        .map(|(user, key)| (user, key.as_bytes().to_vec()))
+        .collect();
     Ok(Link {
         user: profile.user,
         servers: profile.servers,
@@ -95,8 +99,10 @@ fn import(base: &Path, line: &str, name: Option<String>) -> Outcome {
     let mut status = 0;
     let mut pinned = 0;
     for (user, key) in &link.pins {
+        let key = PublicKey::from_bytes(key)
+            .map_err(|_| format!("the link's key for {user} is malformed"))?;
         match pins.pinned(user) {
-            Some(here) if here != *key => {
+            Some(here) if here != key => {
                 eprintln!(
                     "kept the key this device already pins for {user}, not the link's; if theirs \
                      changed, check their fingerprint with them, then `raft5fs forget-key {user}` \
@@ -105,7 +111,7 @@ fn import(base: &Path, line: &str, name: Option<String>) -> Outcome {
                 status = 1;
             }
             _ => {
-                pins.check(user, key).map_err(|e| e.message)?;
+                pins.check(user, &key).map_err(|e| e.message)?;
                 pinned += 1;
             }
         }

@@ -46,8 +46,8 @@ use raft5fs_crypto::data::{
 };
 use raft5fs_crypto::grantees::{GranteeEntry, open_grantees, seal_grantees};
 use raft5fs_crypto::identity::{
-    Identity, PUBLIC_KEY_LEN, fingerprint, fingerprint_matches, grant_sender, label_signer,
-    seal_grant, seal_label, seal_signed_label,
+    Identity, PublicKey, fingerprint, fingerprint_matches, grant_sender, label_signer, seal_grant,
+    seal_label, seal_signed_label,
 };
 use raft5fs_crypto::node::NodeKeys;
 use raft5fs_crypto::password::new_link_credentials;
@@ -172,7 +172,7 @@ pub enum ShareTrust {
     /// Another user whose key is not pinned. `key` is the key that the
     /// server gives for them. The share is read-only until the user pins it
     /// (`Vault::trust`).
-    Untrusted { key: [u8; PUBLIC_KEY_LEN] },
+    Untrusted { key: PublicKey },
     /// The grant does not open.
     Unreadable(FsError),
 }
@@ -181,7 +181,7 @@ pub enum ShareTrust {
 #[derive(Debug)]
 struct Untrusted {
     sender: String,
-    key: [u8; PUBLIC_KEY_LEN],
+    key: PublicKey,
 }
 
 impl Node {
@@ -376,6 +376,13 @@ fn corrupt(ino: u64, e: impl std::fmt::Display) -> FsError {
     FsError::new(errno::EIO, format!("inode {ino}: {e}"))
 }
 
+/// The error for something this account can't seal to `user`: their key
+/// has no post-quantum keys, and the account's floor no longer allows
+/// the legacy suite.
+fn unsealable(user: &str) -> impl Fn(raft5fs_crypto::Error) -> FsError + '_ {
+    move |e| FsError::new(errno::EPERM, format!("can't seal to {user}: {e}"))
+}
+
 pub struct Vault {
     remote: Arc<Remote>,
     identity: Arc<Identity>,
@@ -388,7 +395,7 @@ pub struct Vault {
     /// Clearing `nodes` does not clear it. See `rollback`.
     versions: Mutex<rollback::Versions>,
     /// Public keys that the server gave for grant senders, by user name.
-    senders: Mutex<HashMap<String, [u8; PUBLIC_KEY_LEN]>>,
+    senders: Mutex<HashMap<String, PublicKey>>,
     /// If true (`with_untrusted_warnings`), print a message once for each
     /// grant from an untrusted sender. `warned` holds the grants already
     /// reported.

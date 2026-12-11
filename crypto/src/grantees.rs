@@ -18,14 +18,14 @@
 //! under an old version, so only a list under the node's current version
 //! counts.
 
-use crate::identity::PUBLIC_KEY_LEN;
+use crate::identity::{LEGACY_KEY_LEN, PublicKey};
 use crate::{Error, Key, Reader, aad, open, put_bytes, seal};
 
 /// One grant, as its maker sealed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GranteeEntry {
     pub user: String,
-    pub public_key: [u8; PUBLIC_KEY_LEN],
+    pub public_key: PublicKey,
     pub writable: bool,
     /// For a public link: its secret, the password in the link.
     pub link_secret: Option<String>,
@@ -37,6 +37,12 @@ pub struct GranteeEntry {
 const WRITABLE: u8 = 1;
 const HAS_LINK_SECRET: u8 = 2;
 
+/// The first byte of a list in which keys have their length in front, for
+/// post-quantum bundles. A list of legacy keys only keeps the first form,
+/// which starts with its count (a `u32`, so a zero byte), so that older
+/// clients still read it.
+const SIZED_KEYS: u8 = 0xFF;
+
 fn grantees_aad(ino: u64, version: u32) -> Vec<u8> {
     aad("grantees", &[&ino.to_be_bytes(), &version.to_be_bytes()])
 }
@@ -47,11 +53,19 @@ fn grantees_aad(ino: u64, version: u32) -> Vec<u8> {
 pub fn seal_grantees(key: &Key, version: u32, ino: u64, entries: &[GranteeEntry]) -> Vec<u8> {
     let mut sorted: Vec<&GranteeEntry> = entries.iter().collect();
     sorted.sort_by(|a, b| a.user.cmp(&b.user));
+    let sized = sorted.iter().any(|e| !e.public_key.is_legacy());
     let mut plain = Vec::new();
+    if sized {
+        plain.push(SIZED_KEYS);
+    }
     plain.extend_from_slice(&(sorted.len() as u32).to_be_bytes());
     for entry in sorted {
         put_bytes(&mut plain, entry.user.as_bytes());
-        plain.extend_from_slice(&entry.public_key);
+        if sized {
+            put_bytes(&mut plain, entry.public_key.as_bytes());
+        } else {
+            plain.extend_from_slice(entry.public_key.as_bytes());
+        }
         let mut flags = 0;
         if entry.writable {
             flags |= WRITABLE;
@@ -77,14 +91,19 @@ pub fn open_grantees(key: &Key, ino: u64, blob: &[u8]) -> Result<Vec<GranteeEntr
     let mut r = Reader::new(blob, what);
     let version = r.u32()?;
     let plain = open(key, &grantees_aad(ino, version), r.rest(), what)?;
-    let mut r = Reader::new(&plain, what);
+    let sized = plain.first() == Some(&SIZED_KEYS);
+    let mut r = Reader::new(&plain[usize::from(sized)..], what);
     let count = r.u32()?;
     let mut entries: Vec<GranteeEntry> = Vec::new();
     for _ in 0..count {
         let user = std::str::from_utf8(r.bytes()?)
             .map_err(|_| Error(what))?
             .to_string();
-        let public_key = r.take(PUBLIC_KEY_LEN)?.try_into().unwrap();
+        let public_key = if sized {
+            PublicKey::from_bytes(r.bytes()?).map_err(|_| Error(what))?
+        } else {
+            PublicKey::legacy(r.take(LEGACY_KEY_LEN)?.try_into().unwrap())
+        };
         let flags = r.take(1)?[0];
         if flags & !(WRITABLE | HAS_LINK_SECRET) != 0 {
             return Err(Error(what));
@@ -117,7 +136,7 @@ mod tests {
     fn entry(user: &str, byte: u8, writable: bool) -> GranteeEntry {
         GranteeEntry {
             user: user.to_string(),
-            public_key: [byte; PUBLIC_KEY_LEN],
+            public_key: PublicKey::legacy([byte; LEGACY_KEY_LEN]),
             writable,
             link_secret: None,
         }
@@ -137,7 +156,7 @@ mod tests {
         // A list sealed before link secrets: one flags byte, 0 or 1.
         let mut plain = 1u32.to_be_bytes().to_vec();
         put_bytes(&mut plain, b"bob");
-        plain.extend_from_slice(&[2; PUBLIC_KEY_LEN]);
+        plain.extend_from_slice(&[2; LEGACY_KEY_LEN]);
         plain.push(1);
         let mut old = 2u32.to_be_bytes().to_vec();
         old.extend_from_slice(&seal(&key, &grantees_aad(9, 2), &plain));
@@ -175,6 +194,25 @@ mod tests {
         let mut tampered = blob.clone();
         *tampered.last_mut().unwrap() ^= 1;
         assert!(open_grantees(&key, 9, &tampered).is_err());
+    }
+
+    #[test]
+    fn a_list_with_a_post_quantum_key_round_trips() {
+        let key = Key::random();
+        let bundle = crate::identity::Identity::generate().public_key().clone();
+        let list = vec![
+            entry("alice", 1, true),
+            GranteeEntry {
+                public_key: bundle,
+                ..entry("bob", 0, false)
+            },
+        ];
+        let blob = seal_grantees(&key, 1, 4, &list);
+        assert_eq!(open_grantees(&key, 4, &blob).unwrap(), list);
+        // A list of legacy keys keeps the form older clients read.
+        let old = seal_grantees(&key, 1, 4, &list[..1]);
+        let plain = open(&key, &grantees_aad(4, 1), &old[4..], "").unwrap();
+        assert_eq!(plain[..4], 1u32.to_be_bytes());
     }
 
     #[test]

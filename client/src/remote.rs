@@ -53,7 +53,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use raft5fs_crypto::Key;
-use raft5fs_crypto::identity::{Identity, PUBLIC_KEY_LEN};
+use raft5fs_crypto::identity::{Identity, PublicKey};
 use raft5fs_crypto::invitation::invite_proof;
 use raft5fs_crypto::password::{self, AUTH_LEN, KdfParams, PasswordKeys, new_salt, verifier};
 use raft5fs_objstore::http::{self, HttpConfig};
@@ -292,7 +292,7 @@ async fn account_keys(
         salt: salt.to_vec(),
         kdf_params: params.encode().to_vec(),
         verifier: verifier(&keys.auth).to_vec(),
-        public_key: identity.public_key().to_vec(),
+        public_key: identity.public_key().as_bytes().to_vec(),
         wrapped_private_key: identity.wrap(&keys.kek, username),
     };
     let unlock = UnlockKeys {
@@ -441,21 +441,21 @@ impl Remote {
         code: &str,
         params: KdfParams,
         introduction: Option<&InviteIntroduction>,
-    ) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    ) -> Result<PublicKey, FsError> {
         let username = credentials.username.clone();
         let password = Zeroizing::new(credentials.password.clone());
         let (username, password) = (username.as_str(), password.as_str());
         let remote = Self::dial(addresses, credentials, tls)
             .await
             .map_err(|e| FsError::new(errno::EIO, e))?;
-        let identity = Identity::generate();
+        let identity = remote.new_identity();
         let (keys, _) = account_keys(username, password, params, &identity).await?;
         let invite_proof = introduction.map_or_else(Vec::new, |intro| {
             invite_proof(
                 &intro.secret,
                 username,
                 &intro.inviter,
-                &identity.public_key(),
+                identity.public_key(),
             )
             .to_vec()
         });
@@ -475,7 +475,7 @@ impl Remote {
             )
             .await?
             .into_result()?;
-        Ok(identity.public_key())
+        Ok(identity.public_key().clone())
     }
 
     /// Changes this account's password to `new_password`. The key pair
@@ -1020,15 +1020,18 @@ impl Remote {
     }
 
     /// `user`'s public key, as the server has it.
-    pub async fn public_key(&self, user: &str) -> Result<Vec<u8>, FsError> {
+    pub async fn public_key(&self, user: &str) -> Result<PublicKey, FsError> {
         let req = PublicKeyRequest {
             username: user.to_string(),
         };
-        self.call_with(Retry::ReadOnly, req, |mut c, req| async move {
-            c.public_key(req).await
-        })
-        .await?
-        .into_result()
+        let bytes = self
+            .call_with(Retry::ReadOnly, req, |mut c, req| async move {
+                c.public_key(req).await
+            })
+            .await?
+            .into_result()?;
+        PublicKey::from_bytes(&bytes)
+            .map_err(|_| FsError::new(errno::EIO, format!("{user}'s public key is malformed")))
     }
 
     /// Grants `grant.ino` to `user`, with the node's new grantee list
@@ -1655,6 +1658,12 @@ impl Remote {
         .into_result()
     }
 
+    /// A key pair for a new account. It is a legacy one (X25519 alone)
+    /// while the servers can't keep post-quantum keys.
+    pub fn new_identity(&self) -> Identity {
+        Identity::generate_legacy()
+    }
+
     /// Makes the account for a public link to folder `folder`: `user`, with
     /// a new key pair wrapped under `secret`, and `note` for this account
     /// alone. Returns the link's public key, to pin and grant to.
@@ -1665,9 +1674,9 @@ impl Remote {
         expires: Option<u64>,
         folder: u64,
         note: Vec<u8>,
-    ) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    ) -> Result<PublicKey, FsError> {
         self.needs_protocol(since::CAPABILITIES, "public links")?;
-        let identity = Identity::generate();
+        let identity = self.new_identity();
         let (keys, _) = account_keys(user, secret, KdfParams::SECRET, &identity).await?;
         let req = CreateLinkAccountRequest {
             username: user.to_string(),
@@ -1683,7 +1692,7 @@ impl Remote {
         })
         .await?
         .into_result()?;
-        Ok(identity.public_key())
+        Ok(identity.public_key().clone())
     }
 
     /// This account's sealed trusted keys and their version (see

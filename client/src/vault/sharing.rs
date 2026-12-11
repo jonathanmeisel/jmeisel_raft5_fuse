@@ -85,7 +85,7 @@ impl Vault {
         user: &str,
         writable: bool,
         label: &OsStr,
-    ) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    ) -> Result<PublicKey, FsError> {
         self.grant_with(ino, user, writable, label, None).await
     }
 
@@ -98,7 +98,7 @@ impl Vault {
         writable: bool,
         label: &OsStr,
         link_secret: Option<&str>,
-    ) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    ) -> Result<PublicKey, FsError> {
         check_username(user)?;
         check_new_label(label)?;
         // Check this before pinning `user`'s key. A pin also makes shares
@@ -131,7 +131,7 @@ impl Vault {
             };
             entries.push(GranteeEntry {
                 user: user.to_string(),
-                public_key,
+                public_key: public_key.clone(),
                 writable,
                 link_secret: link_secret.map(str::to_string),
             });
@@ -147,14 +147,16 @@ impl Vault {
                     ino,
                     version,
                     &node.key,
-                ),
+                )
+                .map_err(unsealable(user))?,
                 sealed_label: seal_signed_label(
                     &self.identity,
                     self.remote.username(),
                     &public_key,
                     ino,
                     os_bytes::bytes(label),
-                ),
+                )
+                .map_err(unsealable(user))?,
             };
             let sealed_grantees = seal_grantees(&node.key, version, ino, &entries);
             let listed = entries.iter().map(|e| e.user.clone()).collect();
@@ -210,7 +212,8 @@ impl Vault {
         // Checked first, so a refused grant leaves no account behind.
         self.remote.access(ino, 2).await?;
         let (user, secret) = new_link_credentials();
-        let note = seal_label(&self.identity.public_key(), ino, path.as_bytes());
+        let note = seal_label(self.identity.public_key(), ino, path.as_bytes())
+            .map_err(unsealable(self.remote.username()))?;
         let key = self
             .remote
             .create_link_account(&user, &secret, expires, ino, note)
@@ -246,13 +249,13 @@ impl Vault {
     ///
     /// Returns `EPERM` if the fingerprint is different, or if a different
     /// key is already pinned.
-    pub async fn trust(&self, user: &str, expected: &str) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    pub async fn trust(&self, user: &str, expected: &str) -> Result<PublicKey, FsError> {
         let served = self.matching_served_key(user, expected).await?;
         let key = self.known.check(user, &served)?;
         // Grants from this user were opened as untrusted before, so open
         // them again.
         self.forget_all();
-        self.share_checked(user, key).await;
+        self.share_checked(user, key.clone()).await;
         Ok(key)
     }
 
@@ -260,18 +263,14 @@ impl Vault {
     /// they enrolled again: pins their new key in place of the old one, if
     /// its fingerprint matches `expected`. The old pin goes only once the
     /// new key has matched, so a server can't swap a key in this way.
-    pub async fn replace_key(
-        &self,
-        user: &str,
-        expected: &str,
-    ) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    pub async fn replace_key(&self, user: &str, expected: &str) -> Result<PublicKey, FsError> {
         let served = self.matching_served_key(user, expected).await?;
         self.known.forget(user).map_err(|e| {
             FsError::new(errno::EIO, format!("cannot forget {user}'s old key: {e}"))
         })?;
         let key = self.known.check(user, &served)?;
         self.forget_all();
-        self.share_checked(user, key).await;
+        self.share_checked(user, key.clone()).await;
         Ok(key)
     }
 
@@ -291,7 +290,7 @@ impl Vault {
         &self,
         user: &str,
         expected: &str,
-    ) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    ) -> Result<PublicKey, FsError> {
         check_username(user)?;
         let served = self.served_key(user).await?;
         let matches = fingerprint_matches(&served, expected)
@@ -313,13 +312,9 @@ impl Vault {
 
     /// The public key that the server gives for `user`. Only the server
     /// says it is theirs.
-    pub async fn served_key(&self, user: &str) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    pub async fn served_key(&self, user: &str) -> Result<PublicKey, FsError> {
         check_username(user)?;
-        self.remote
-            .public_key(user)
-            .await?
-            .try_into()
-            .map_err(|_| FsError::new(errno::EIO, format!("{user}'s public key is malformed")))
+        self.remote.public_key(user).await
     }
 
     /// Every grant made to this account, with its sender and whether this
@@ -333,7 +328,9 @@ impl Vault {
             let sender = grant_sender(&grant.sealed_key).unwrap_or("?").to_string();
             let trust = match self.open_grant(grant.ino, &grant).await {
                 Ok((_, _, None)) => ShareTrust::Trusted,
-                Ok((_, _, Some(untrusted))) => ShareTrust::Untrusted { key: untrusted.key },
+                Ok((_, _, Some(untrusted))) => ShareTrust::Untrusted {
+                    key: untrusted.key.clone(),
+                },
                 Err(e) => ShareTrust::Unreadable(e),
             };
             shares.push(Share {

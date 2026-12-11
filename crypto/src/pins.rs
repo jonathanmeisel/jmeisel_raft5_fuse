@@ -16,14 +16,23 @@
 //! - The list also holds the secrets of the account's open invitations, so
 //!   whichever of its devices is online next can check the new account's
 //!   key (see `invitation`).
+//! - The list holds the account's floor: the lowest suite its devices
+//!   make or open (see `Identity::set_floor`). The servers can't lower it.
 
-use crate::identity::{Identity, PUBLIC_KEY_LEN};
+use crate::identity::{Identity, LEGACY_KEY_LEN, PublicKey, SUITE_LEGACY};
 use crate::invitation::INVITE_SECRET_LEN;
 use crate::{Error, Reader, aad, open, put_bytes, seal};
 
-/// The format of a sealed list. Version 1 had no counter: it reads as 0.
-/// Version 2 had no sources, introducers or invitations: its pins read as
-/// checked by the account.
+/// The format of a sealed list.
+///
+/// - Version 4 has keys with their length in front, for post-quantum
+///   bundles, and the floor. A list with legacy keys only and no floor is
+///   still sealed as version 3, so that older clients read it.
+/// - Version 3 had legacy keys only.
+/// - Version 2 had no sources, introducers or invitations: its pins read
+///   as checked by the account.
+/// - Version 1 had no counter: it reads as 0.
+const VERSION_4: u8 = 4;
 const VERSION: u8 = 3;
 const VERSION_2: u8 = 2;
 const VERSION_1: u8 = 1;
@@ -54,7 +63,7 @@ impl PinSource {
 pub struct PinEntry {
     pub user: String,
     /// The trusted key, or `None` if it was forgotten.
-    pub key: Option<[u8; PUBLIC_KEY_LEN]>,
+    pub key: Option<PublicKey>,
     /// When it was set, in seconds since the Unix epoch.
     pub at: u64,
     pub source: PinSource,
@@ -81,6 +90,8 @@ pub struct PinList {
     /// Whether a device of this account has signed its old grant labels. Any
     /// unsigned label after that didn't come from this account's check.
     pub labels_signed: bool,
+    /// The lowest suite the account's devices make or open.
+    pub floor: u8,
     pub entries: Vec<PinEntry>,
     pub invites: Vec<PendingInvite>,
 }
@@ -89,15 +100,31 @@ pub struct PinList {
 pub fn seal_pins(identity: &Identity, user: &str, list: &PinList) -> Vec<u8> {
     let mut sorted: Vec<&PinEntry> = list.entries.iter().collect();
     sorted.sort_by(|a, b| a.user.cmp(&b.user));
+    let version = if list.floor == SUITE_LEGACY
+        && sorted
+            .iter()
+            .all(|e| e.key.as_ref().is_none_or(PublicKey::is_legacy))
+    {
+        VERSION
+    } else {
+        VERSION_4
+    };
     let mut plain = list.counter.to_be_bytes().to_vec();
     plain.push(u8::from(list.labels_signed));
+    if version == VERSION_4 {
+        plain.push(list.floor);
+    }
     plain.extend_from_slice(&(sorted.len() as u32).to_be_bytes());
     for entry in sorted {
         put_bytes(&mut plain, entry.user.as_bytes());
         match &entry.key {
             Some(key) => {
                 plain.push(1);
-                plain.extend_from_slice(key);
+                if version == VERSION_4 {
+                    put_bytes(&mut plain, key.as_bytes());
+                } else {
+                    plain.extend_from_slice(key.as_bytes());
+                }
             }
             None => plain.push(0),
         }
@@ -127,7 +154,7 @@ pub fn seal_pins(identity: &Identity, user: &str, list: &PinList) -> Vec<u8> {
         plain.extend_from_slice(&invite.at.to_be_bytes());
     }
     let key = identity.derive_key("pins");
-    let mut out = vec![VERSION];
+    let mut out = vec![version];
     out.extend_from_slice(&seal(&key, &aad("pins", &[user.as_bytes()]), &plain));
     out
 }
@@ -136,7 +163,7 @@ pub fn seal_pins(identity: &Identity, user: &str, list: &PinList) -> Vec<u8> {
 pub fn open_pins(identity: &Identity, user: &str, sealed: &[u8]) -> Result<PinList, Error> {
     let what = "the trusted keys";
     let (&version, sealed) = sealed.split_first().ok_or(Error(what))?;
-    if ![VERSION, VERSION_2, VERSION_1].contains(&version) {
+    if ![VERSION_4, VERSION, VERSION_2, VERSION_1].contains(&version) {
         return Err(Error(what));
     }
     let key = identity.derive_key("pins");
@@ -148,6 +175,11 @@ pub fn open_pins(identity: &Identity, user: &str, sealed: &[u8]) -> Result<PinLi
     } else {
         (0, false)
     };
+    let floor = if version >= VERSION_4 {
+        r.take(1)?[0]
+    } else {
+        SUITE_LEGACY
+    };
     let count = r.u32()?;
     let mut entries: Vec<PinEntry> = Vec::new();
     for _ in 0..count {
@@ -156,7 +188,12 @@ pub fn open_pins(identity: &Identity, user: &str, sealed: &[u8]) -> Result<PinLi
             .to_string();
         let key = match r.take(1)?[0] {
             0 => None,
-            1 => Some(r.take(PUBLIC_KEY_LEN)?.try_into().unwrap()),
+            1 if version >= VERSION_4 => {
+                Some(PublicKey::from_bytes(r.bytes()?).map_err(|_| Error(what))?)
+            }
+            1 => Some(PublicKey::legacy(
+                r.take(LEGACY_KEY_LEN)?.try_into().unwrap(),
+            )),
             _ => return Err(Error(what)),
         };
         let at = u64::from_be_bytes(r.take(8)?.try_into().unwrap());
@@ -204,6 +241,7 @@ pub fn open_pins(identity: &Identity, user: &str, sealed: &[u8]) -> Result<PinLi
     Ok(PinList {
         counter,
         labels_signed,
+        floor,
         entries,
         invites,
     })
@@ -230,7 +268,7 @@ mod tests {
     fn entry(user: &str, key: Option<u8>, at: u64) -> PinEntry {
         PinEntry {
             user: user.to_string(),
-            key: key.map(|b| [b; PUBLIC_KEY_LEN]),
+            key: key.map(|b| PublicKey::legacy([b; LEGACY_KEY_LEN])),
             at,
             source: PinSource::Checked,
             introducer: false,
@@ -243,6 +281,7 @@ mod tests {
         let list = PinList {
             counter: 7,
             labels_signed: true,
+            floor: SUITE_LEGACY,
             entries: vec![entry("bob", Some(2), 20), entry("alice", None, 10)],
             invites: Vec::new(),
         };
@@ -252,6 +291,7 @@ mod tests {
             PinList {
                 counter: 7,
                 labels_signed: true,
+                floor: SUITE_LEGACY,
                 entries: vec![entry("alice", None, 10), entry("bob", Some(2), 20)],
                 invites: Vec::new(),
             }
@@ -283,6 +323,7 @@ mod tests {
             PinList {
                 counter: 0,
                 labels_signed: false,
+                floor: SUITE_LEGACY,
                 entries: vec![entry("bob", None, 5)],
                 invites: Vec::new(),
             }
@@ -300,6 +341,7 @@ mod tests {
         let list = PinList {
             counter: 3,
             labels_signed: true,
+            floor: SUITE_LEGACY,
             entries: vec![alice, bob],
             invites: vec![
                 PendingInvite {
@@ -320,6 +362,36 @@ mod tests {
         assert_eq!(opened, sorted);
     }
 
+    #[test]
+    fn post_quantum_keys_and_the_floor_round_trip() {
+        use crate::identity::SUITE_HYBRID;
+        let me = Identity::generate();
+        let mut bob = entry("bob", None, 20);
+        bob.key = Some(Identity::generate().public_key().clone());
+        let legacy = PinList {
+            counter: 1,
+            entries: vec![entry("alice", Some(1), 10)],
+            ..PinList::default()
+        };
+        let sealed = seal_pins(&me, "me", &legacy);
+        assert_eq!(sealed[0], VERSION, "older clients still read it");
+        assert_eq!(open_pins(&me, "me", &sealed).unwrap(), legacy);
+        for list in [
+            PinList {
+                entries: vec![entry("alice", Some(1), 10), bob],
+                ..legacy.clone()
+            },
+            PinList {
+                floor: SUITE_HYBRID,
+                ..legacy.clone()
+            },
+        ] {
+            let sealed = seal_pins(&me, "me", &list);
+            assert_eq!(sealed[0], VERSION_4);
+            assert_eq!(open_pins(&me, "me", &sealed).unwrap(), list);
+        }
+    }
+
     /// A list from before sources reads with every key checked by the
     /// account, no introducers, and no invitations.
     #[test]
@@ -330,7 +402,7 @@ mod tests {
         plain.extend_from_slice(&1u32.to_be_bytes());
         put_bytes(&mut plain, b"bob");
         plain.push(1);
-        plain.extend_from_slice(&[2; PUBLIC_KEY_LEN]);
+        plain.extend_from_slice(&[2; LEGACY_KEY_LEN]);
         plain.extend_from_slice(&5u64.to_be_bytes());
         let mut sealed = vec![VERSION_2];
         let key = me.derive_key("pins");
@@ -340,6 +412,7 @@ mod tests {
             PinList {
                 counter: 4,
                 labels_signed: true,
+                floor: SUITE_LEGACY,
                 entries: vec![entry("bob", Some(2), 5)],
                 invites: Vec::new(),
             }

@@ -648,7 +648,7 @@ pub struct Backend {
     pub runtime: Runtime,
     pub chunk_size: u64,
     /// `TESTER`'s public key, from their enrolment at setup.
-    pub tester_key: [u8; 32],
+    pub tester_key: raft5fs_crypto::identity::PublicKey,
 }
 
 impl Backend {
@@ -839,7 +839,7 @@ impl Backend {
 
     /// Enrols `name` with password `password(name)` through the real
     /// enrolment RPC, and returns their public key.
-    pub fn enrol(&self, name: &str) -> [u8; 32] {
+    pub fn enrol(&self, name: &str) -> raft5fs_crypto::identity::PublicKey {
         enrol(&self.runtime, &self.client, &self.addresses(), name)
     }
 
@@ -879,7 +879,12 @@ impl Backend {
 
 /// Issues `name` an enrolment code and enrols them with it, with password
 /// `password(name)` and low-cost key stretching settings.
-pub fn enrol(runtime: &Runtime, client: &Client, addresses: &[String], name: &str) -> [u8; 32] {
+pub fn enrol(
+    runtime: &Runtime,
+    client: &Client,
+    addresses: &[String],
+    name: &str,
+) -> raft5fs_crypto::identity::PublicKey {
     runtime.block_on(async {
         let code = accounts::issue_code(client, name)
             .await

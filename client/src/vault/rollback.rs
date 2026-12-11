@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use raft5fs_crypto::identity::PUBLIC_KEY_LEN;
+use raft5fs_crypto::identity::PublicKey;
 use raft5fs_crypto::node::NodeKeys;
 use raft5fs_proto::errno;
 use raft5fs_proto::types::FsError;
@@ -55,7 +55,7 @@ pub(super) struct PinMemory {
     /// Whether the account has signed its old labels (`Vault::sign_labels`).
     pub(super) labels_signed: bool,
     /// The pins as of the last merge, or `None` before the first.
-    pub(super) base: Option<HashMap<String, [u8; PUBLIC_KEY_LEN]>>,
+    pub(super) base: Option<HashMap<String, PublicKey>>,
 }
 
 fn parse_versions(data: &[u8]) -> HashMap<u64, u32> {
@@ -93,9 +93,11 @@ impl Vault {
     }
 
     /// The blob for this account and this key pair. Enrolling again starts a
-    /// new list of pins, with its own counter.
+    /// new list of pins, with its own counter. It is named by the X25519
+    /// key, which an upgrade to post-quantum keys keeps, so the counter
+    /// goes on across the upgrade.
     fn pin_memory_name(&self) -> String {
-        let key = self.identity.public_key();
+        let key = self.identity.public_key().x25519();
         format!(
             "{}.sync.{}.{}",
             self.known.name,
@@ -257,7 +259,7 @@ impl PinMemory {
         let mut users: Vec<_> = self.base.iter().flatten().collect();
         users.sort();
         for (user, key) in users {
-            text.push_str(&format!("{user} {}\n", to_hex(key)));
+            text.push_str(&format!("{user} {}\n", to_hex(key.as_bytes())));
         }
         text
     }

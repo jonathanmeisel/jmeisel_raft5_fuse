@@ -32,7 +32,7 @@ use raft5fs_client::sharing::{NodeSharing, sharing_of};
 use raft5fs_client::store::Store;
 use raft5fs_client::vault::{KnownKeys, ShareTrust, Vault, is_group, is_virtual};
 use raft5fs_crypto::identity::{
-    PUBLIC_KEY_LEN, fingerprint, fingerprint_progress, fingerprint_words, grant_sender,
+    PublicKey, fingerprint, fingerprint_progress, fingerprint_words, grant_sender,
 };
 use raft5fs_crypto::password::{AUTH_LEN, KdfParams, check_new_password};
 use raft5fs_crypto::pins::PinSource;
@@ -154,7 +154,7 @@ struct Fingerprint {
 }
 
 impl Fingerprint {
-    fn of(key: &[u8; PUBLIC_KEY_LEN]) -> Self {
+    fn of(key: &PublicKey) -> Self {
         Self {
             words: fingerprint_words(key),
             hex: fingerprint(key),
@@ -910,7 +910,7 @@ impl Fs {
         }
         to_js(&WhoAmI {
             user: remote.username().to_string(),
-            fingerprint: Fingerprint::of(&identity.public_key()),
+            fingerprint: Fingerprint::of(identity.public_key()),
         })
     }
 
@@ -1427,7 +1427,7 @@ impl Fs {
                 grantees
                     .into_iter()
                     .map(|g| Shared {
-                        fingerprint: <[u8; PUBLIC_KEY_LEN]>::try_from(g.public_key.as_slice())
+                        fingerprint: PublicKey::from_bytes(&g.public_key)
                             .ok()
                             .map(|k| Fingerprint::of(&k)),
                         link: secrets.get(&g.user).map(|secret| {

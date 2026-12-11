@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 
 use clap::Args;
-use raft5fs_crypto::identity::fingerprint_words;
+use raft5fs_crypto::identity::{PublicKey, fingerprint_words};
 use raft5fs_crypto::pins::PinSource;
 
 use super::{ConnectArgs, Outcome, log_in, runtime, show_fingerprint};
@@ -154,7 +154,7 @@ pub fn grants(connect: &ConnectArgs, args: PathArg) -> Outcome {
         })
         .map_err(|e| format!("cannot list the shares of {}: {e}", args.path))?;
     for g in grantees {
-        let key = <[u8; 32]>::try_from(g.public_key.as_slice())
+        let key = PublicKey::from_bytes(&g.public_key)
             .map(|k| fingerprint_words(&k))
             .unwrap_or_else(|_| "(no key)".to_string());
         let mode = if g.writable {
@@ -205,7 +205,7 @@ pub fn people(connect: &ConnectArgs) -> Outcome {
     let ctx = Context::resolve(&connect.overrides(), true)?;
     let runtime = runtime();
     let vault = log_in(&runtime, &ctx)?;
-    let mut people: Vec<(String, [u8; 32])> = vault
+    let mut people: Vec<(String, PublicKey)> = vault
         .known_keys()
         .entries()
         .into_iter()

@@ -150,7 +150,7 @@ impl Vault {
                     grantee.user
                 )));
             };
-            if entry.public_key.as_slice() != grantee.public_key.as_slice() {
+            if entry.public_key.as_bytes() != grantee.public_key.as_slice() {
                 return Err(mismatch(format!(
                     "{}'s key isn't the one their grant was sealed to",
                     grantee.user
@@ -285,6 +285,7 @@ impl Vault {
                                 record.version,
                                 &key,
                             )
+                            .map_err(unsealable(&grantee.user))?
                         }
                         // The user's account has no keys, so there is
                         // nothing to seal to. Remove the grant.
@@ -354,7 +355,7 @@ impl Vault {
         if sender == self.remote.username() {
             let (version, key) = self
                 .identity
-                .open_grant(&self.identity.public_key(), ino, sealed)
+                .open_grant(self.identity.public_key(), ino, sealed)
                 .map_err(|e| refused(e.to_string()))?;
             return Ok((version, key, None));
         }
@@ -376,17 +377,15 @@ impl Vault {
     }
 
     /// `user`'s public key, as the server gives it.
-    pub(super) async fn sender_key(&self, user: &str) -> Result<[u8; PUBLIC_KEY_LEN], FsError> {
+    pub(super) async fn sender_key(&self, user: &str) -> Result<PublicKey, FsError> {
         if let Some(key) = self.senders.lock().unwrap().get(user) {
-            return Ok(*key);
+            return Ok(key.clone());
         }
-        let key: [u8; PUBLIC_KEY_LEN] = self
-            .remote
-            .public_key(user)
-            .await?
-            .try_into()
-            .map_err(|_| FsError::new(errno::EIO, format!("{user}'s public key is malformed")))?;
-        self.senders.lock().unwrap().insert(user.to_string(), key);
+        let key = self.remote.public_key(user).await?;
+        self.senders
+            .lock()
+            .unwrap()
+            .insert(user.to_string(), key.clone());
         Ok(key)
     }
 

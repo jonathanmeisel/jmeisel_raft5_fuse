@@ -9,7 +9,9 @@ use raft5fs_client::remote::Remote;
 use raft5fs_client::store::{MemoryStore, Store};
 use raft5fs_client::vault::{KnownKeys, VIRTUAL_ROOT, Vault, is_group};
 use raft5fs_core::accounts;
-use raft5fs_crypto::identity::{fingerprint_words, label_signer, seal_label, seal_signed_label};
+use raft5fs_crypto::identity::{
+    PublicKey, fingerprint_words, label_signer, seal_label, seal_signed_label,
+};
 use raft5fs_crypto::password::KdfParams;
 use raft5fs_crypto::pins::PinSource;
 use raft5fs_proto::invite::Invite;
@@ -23,7 +25,7 @@ fn server_process_mode() {
     raft5fs_testkit::serve_if_requested();
 }
 
-fn enrol_with(backend: &Backend, user: &str, code: &str) -> [u8; 32] {
+fn enrol_with(backend: &Backend, user: &str, code: &str) -> PublicKey {
     backend
         .runtime
         .block_on(Remote::enrol(
@@ -432,11 +434,11 @@ fn a_changed_key_replaces_the_pin_only_when_its_fingerprint_matches() {
         errno(rt.block_on(tester.replace_key("bob", &fingerprint_words(&old)))),
         libc::EPERM
     );
-    assert_eq!(tester.known_keys().pinned("bob"), Some(old));
+    assert_eq!(tester.known_keys().pinned("bob"), Some(old.clone()));
 
     rt.block_on(tester.replace_key("bob", &fingerprint_words(&new)))
         .unwrap();
-    assert_eq!(tester.known_keys().pinned("bob"), Some(new));
+    assert_eq!(tester.known_keys().pinned("bob"), Some(new.clone()));
     assert!(!rt.block_on(tester.key_changed("bob")).unwrap());
     rt.block_on(tester.grant(docs, "bob", true, OsStr::new("docs")))
         .unwrap();
@@ -459,17 +461,19 @@ fn trusted_keys_follow_the_account_to_its_other_devices() {
     rt.block_on(a.trust("bob", &fingerprint_words(&bob)))
         .unwrap();
     rt.block_on(b.sync_pins()).unwrap();
-    assert_eq!(b.known_keys().pinned("bob"), Some(bob));
+    assert_eq!(b.known_keys().pinned("bob"), Some(bob.clone()));
 
     // A device's first merge sends what only it trusted, and where it
     // disagrees, takes the servers' copy.
     let c = vault(&backend, TESTER);
-    c.known_keys().check("bob", &[9; 32]).unwrap();
+    c.known_keys()
+        .check("bob", &PublicKey::legacy([9; 32]))
+        .unwrap();
     c.known_keys().check("erin", &erin).unwrap();
     rt.block_on(c.sync_pins()).unwrap();
-    assert_eq!(c.known_keys().pinned("bob"), Some(bob));
+    assert_eq!(c.known_keys().pinned("bob"), Some(bob.clone()));
     rt.block_on(a.sync_pins()).unwrap();
-    assert_eq!(a.known_keys().pinned("erin"), Some(erin));
+    assert_eq!(a.known_keys().pinned("erin"), Some(erin.clone()));
 
     // Changes on two devices at once both survive: b forgets bob (not yet
     // merged) while a trusts carol.
@@ -478,7 +482,7 @@ fn trusted_keys_follow_the_account_to_its_other_devices() {
         .unwrap();
     rt.block_on(b.sync_pins()).unwrap();
     assert_eq!(b.known_keys().pinned("bob"), None);
-    assert_eq!(b.known_keys().pinned("carol"), Some(carol));
+    assert_eq!(b.known_keys().pinned("carol"), Some(carol.clone()));
     rt.block_on(a.sync_pins()).unwrap();
     assert_eq!(
         a.known_keys().pinned("bob"),
@@ -1139,7 +1143,7 @@ fn a_device_refuses_pins_older_than_it_saw() {
         let e = rt.block_on(device.sync_pins()).unwrap_err();
         assert_eq!(e.errno, libc::EIO);
         assert!(e.message.contains("restored from a backup"), "{e:?}");
-        assert_eq!(device.known_keys().pinned("carol"), Some(carol));
+        assert_eq!(device.known_keys().pinned("carol"), Some(carol.clone()));
     }
     // Having no copy at all is older too.
     backend.write_key(&key, None);
@@ -1153,16 +1157,16 @@ fn a_device_refuses_pins_older_than_it_saw() {
     backend.write_key(&key, Some(&old));
     let new = vault(&backend, TESTER);
     rt.block_on(new.sync_pins()).unwrap();
-    assert_eq!(new.known_keys().pinned("bob"), Some(bob));
+    assert_eq!(new.known_keys().pinned("bob"), Some(bob.clone()));
     assert_eq!(new.known_keys().pinned("carol"), None);
 
     // After a reset, this device's pins win over the restored copy, and the
     // counter goes on from there.
     rt.block_on(a.reset_versions()).unwrap();
     rt.block_on(a.sync_pins()).unwrap();
-    assert_eq!(a.known_keys().pinned("carol"), Some(carol));
+    assert_eq!(a.known_keys().pinned("carol"), Some(carol.clone()));
     rt.block_on(new.sync_pins()).unwrap();
-    assert_eq!(new.known_keys().pinned("carol"), Some(carol));
+    assert_eq!(new.known_keys().pinned("carol"), Some(carol.clone()));
     assert_ne!(backend.read_key(&key).unwrap(), newest);
 }
 
@@ -1180,12 +1184,17 @@ fn a_change_made_offline_survives_a_restart() {
         .unwrap();
     // Only here, without a merge: the new key isn't on the servers.
     a.known_keys().forget("bob").unwrap();
-    a.known_keys().check("bob", &[9; 32]).unwrap();
+    a.known_keys()
+        .check("bob", &PublicKey::legacy([9; 32]))
+        .unwrap();
     drop(a);
 
     let restarted = device(&backend, TESTER, &store);
     rt.block_on(restarted.sync_pins()).unwrap();
-    assert_eq!(restarted.known_keys().pinned("bob"), Some([9; 32]));
+    assert_eq!(
+        restarted.known_keys().pinned("bob"),
+        Some(PublicKey::legacy([9; 32]))
+    );
 }
 
 /// Where `ino` shows in the root of `vault`.
@@ -1220,7 +1229,7 @@ fn grant_labels_are_signed_once_and_then_checked() {
     assert_eq!(label_signer(&label_of(&backend, &me, docs)), Some(TESTER));
 
     // A label from before signing shows as it is, and gets signed.
-    let old = seal_label(&mine, docs, b"older");
+    let old = seal_label(mine, docs, b"older").unwrap();
     rt.block_on(me.remote().set_grant_label(docs, old)).unwrap();
     assert_eq!(shown_as(&backend, &me, docs), "older");
     rt.block_on(me.sign_labels()).unwrap();
@@ -1229,7 +1238,7 @@ fn grant_labels_are_signed_once_and_then_checked() {
 
     // After that, a label nobody vouches for says so. Another device learns
     // that from the sealed pins, and doesn't sign it either.
-    let forged = seal_label(&mine, docs, b"forged");
+    let forged = seal_label(mine, docs, b"forged").unwrap();
     rt.block_on(me.remote().set_grant_label(docs, forged))
         .unwrap();
     assert_eq!(shown_as(&backend, &me, docs), "forged (unverified)");
@@ -1242,11 +1251,11 @@ fn grant_labels_are_signed_once_and_then_checked() {
     // So does one signed by someone this account hasn't checked, or by
     // someone claiming to be this account.
     let eves = connect(&backend, "eve").identity().unwrap();
-    let forged = seal_signed_label(&eves, "eve", &mine, docs, b"from eve");
+    let forged = seal_signed_label(&eves, "eve", mine, docs, b"from eve").unwrap();
     rt.block_on(me.remote().set_grant_label(docs, forged))
         .unwrap();
     assert_eq!(shown_as(&backend, &me, docs), "from eve (unverified)");
-    let forged = seal_signed_label(&eves, TESTER, &mine, docs, b"from me");
+    let forged = seal_signed_label(&eves, TESTER, mine, docs, b"from me").unwrap();
     rt.block_on(me.remote().set_grant_label(docs, forged))
         .unwrap();
     assert!(shown_as(&backend, &me, docs).starts_with("unreadable-"));
@@ -1255,7 +1264,7 @@ fn grant_labels_are_signed_once_and_then_checked() {
     // and once checked, it becomes this account's own and stays so. A forgery
     // of it says so.
     let bobs = vault(&backend, "bob");
-    rt.block_on(bobs.trust(TESTER, &fingerprint_words(&mine)))
+    rt.block_on(bobs.trust(TESTER, &fingerprint_words(mine)))
         .unwrap();
     let photos = rt
         .block_on(bobs.create_volume(OsStr::new("photos"), 0o755))
@@ -1264,7 +1273,7 @@ fn grant_labels_are_signed_once_and_then_checked() {
     rt.block_on(bobs.grant(photos, TESTER, false, OsStr::new("holiday")))
         .unwrap();
     assert_eq!(shown_as(&backend, &me, photos), "holiday");
-    let forged = seal_signed_label(&eves, "eve", &mine, photos, b"bills");
+    let forged = seal_signed_label(&eves, "eve", mine, photos, b"bills").unwrap();
     rt.block_on(me.remote().set_grant_label(photos, forged))
         .unwrap();
     assert_eq!(
@@ -1275,10 +1284,11 @@ fn grant_labels_are_signed_once_and_then_checked() {
     let label = seal_signed_label(
         &connect(&backend, "bob").identity().unwrap(),
         "bob",
-        &mine,
+        mine,
         photos,
         b"holiday",
-    );
+    )
+    .unwrap();
     rt.block_on(me.remote().set_grant_label(photos, label))
         .unwrap();
     rt.block_on(me.trust("bob", &fingerprint_words(&bob)))
@@ -1287,7 +1297,7 @@ fn grant_labels_are_signed_once_and_then_checked() {
     assert_eq!(label_signer(&label_of(&backend, &me, photos)), Some("bob"));
     rt.block_on(me.sign_labels()).unwrap();
     assert_eq!(label_signer(&label_of(&backend, &me, photos)), Some(TESTER));
-    let forged = seal_signed_label(&eves, "eve", &mine, photos, b"bills");
+    let forged = seal_signed_label(&eves, "eve", mine, photos, b"bills").unwrap();
     rt.block_on(me.remote().set_grant_label(photos, forged))
         .unwrap();
     assert_eq!(shown_as(&backend, &me, photos), "bills (unverified)");
@@ -1383,7 +1393,8 @@ fn names_a_path_cant_say_stay_out_of_listings() {
     let own = connect(&backend, TESTER).identity().unwrap();
     let deep = "a/".repeat(8) + "a";
     for bad in ["a//b", "/a", "a/", "a/../b", "..", "", deep.as_str()] {
-        let label = seal_signed_label(&own, TESTER, &own.public_key(), docs, bad.as_bytes());
+        let label =
+            seal_signed_label(&own, TESTER, own.public_key(), docs, bad.as_bytes()).unwrap();
         rt.block_on(me.remote().set_grant_label(docs, label))
             .unwrap();
         assert_eq!(
@@ -1569,7 +1580,11 @@ fn shares_group_into_folders_in_each_persons_root() {
     let bob_key = backend.enrol("bob");
     let carol_key = backend.enrol("carol");
     let teacher = vault(&backend, TESTER);
-    let teacher_key = connect(&backend, TESTER).identity().unwrap().public_key();
+    let teacher_key = connect(&backend, TESTER)
+        .identity()
+        .unwrap()
+        .public_key()
+        .clone();
     rt.block_on(teacher.trust("bob", &fingerprint_words(&bob_key)))
         .unwrap();
     rt.block_on(teacher.trust("carol", &fingerprint_words(&carol_key)))
@@ -1658,7 +1673,7 @@ fn shares_group_into_folders_in_each_persons_root() {
 }
 
 /// `vault(user)`, trusting `other`.
-fn vault_with_pin(backend: &Backend, user: &str, other: &str, key: &[u8; 32]) -> Vault {
+fn vault_with_pin(backend: &Backend, user: &str, other: &str, key: &PublicKey) -> Vault {
     let v = vault(backend, user);
     backend
         .runtime
@@ -1674,7 +1689,11 @@ fn groups_merge_by_name_and_clashes_get_a_number() {
     let bob_key = backend.enrol("bob");
     let erin_key = backend.enrol("erin");
     backend.enrol("eve");
-    let tester_key = connect(&backend, TESTER).identity().unwrap().public_key();
+    let tester_key = connect(&backend, TESTER)
+        .identity()
+        .unwrap()
+        .public_key()
+        .clone();
     let tester = vault_with_pin(&backend, TESTER, "bob", &bob_key);
     let erin = vault_with_pin(&backend, "erin", "bob", &bob_key);
     let bob = vault_with_pin(&backend, "bob", TESTER, &tester_key);
@@ -1721,12 +1740,16 @@ fn groups_merge_by_name_and_clashes_get_a_number() {
     rt.block_on(bob.sync_pins()).unwrap();
     rt.block_on(bob.sign_labels()).unwrap();
     let eves = connect(&backend, "eve").identity().unwrap();
-    let mine = connect(&backend, "bob").identity().unwrap().public_key();
-    let forged = seal_signed_label(&eves, "eve", &mine, first, b"CS101/bills");
+    let mine = connect(&backend, "bob")
+        .identity()
+        .unwrap()
+        .public_key()
+        .clone();
+    let forged = seal_signed_label(&eves, "eve", &mine, first, b"CS101/bills").unwrap();
     rt.block_on(bob.remote().set_grant_label(first, forged))
         .unwrap();
     assert_eq!(shown_as(&backend, &bob, first), "CS101-bills (unverified)");
-    let old = seal_label(&mine, first, b"CS101/bills");
+    let old = seal_label(&mine, first, b"CS101/bills").unwrap();
     rt.block_on(bob.remote().set_grant_label(first, old))
         .unwrap();
     assert_eq!(shown_as(&backend, &bob, first), "CS101-bills (unverified)");
@@ -1795,8 +1818,8 @@ fn invite_and_enrol(backend: &Backend, inviter: &Vault, user: &str) -> Invite {
     invite
 }
 
-fn own_key(vault: &Vault) -> [u8; 32] {
-    vault.remote().identity().unwrap().public_key()
+fn own_key(vault: &Vault) -> PublicKey {
+    vault.remote().identity().unwrap().public_key().clone()
 }
 
 fn source_of(vault: &Vault, user: &str) -> Option<PinSource> {
@@ -1818,7 +1841,7 @@ fn an_invitation_makes_both_keys_trusted() {
     assert_eq!(intro.inviter, TESTER);
     let carol = vault(&backend, "carol");
     rt.block_on(carol.accept_invitation(&intro)).unwrap();
-    assert_eq!(carol.known_keys().pinned(TESTER), Some(alice_key));
+    assert_eq!(carol.known_keys().pinned(TESTER), Some(alice_key.clone()));
     let details = carol.pin_details(TESTER).unwrap();
     assert_eq!(details.source, PinSource::Invited);
     assert!(
@@ -1829,13 +1852,13 @@ fn an_invitation_makes_both_keys_trusted() {
     let carol_key = own_key(&carol);
     assert_eq!(alice.known_keys().pinned("carol"), None);
     rt.block_on(alice.sync_pins()).unwrap();
-    assert_eq!(alice.known_keys().pinned("carol"), Some(carol_key));
+    assert_eq!(alice.known_keys().pinned("carol"), Some(carol_key.clone()));
     assert_eq!(source_of(&alice, "carol"), Some(PinSource::Invited));
 
     // The inviter's other device trusts carol too.
     let other = vault(&backend, TESTER);
     rt.block_on(other.sync_pins()).unwrap();
-    assert_eq!(other.known_keys().pinned("carol"), Some(carol_key));
+    assert_eq!(other.known_keys().pinned("carol"), Some(carol_key.clone()));
 }
 
 /// A server that gives another key for the new user can't make a proof for
@@ -1886,7 +1909,7 @@ fn an_invitation_to_enroll_again_trusts_the_new_key() {
         .unwrap();
     assert_ne!(old, new);
     rt.block_on(alice.sync_pins()).unwrap();
-    assert_eq!(alice.known_keys().pinned("carol"), Some(new));
+    assert_eq!(alice.known_keys().pinned("carol"), Some(new.clone()));
 }
 
 /// Someone who marked the inviter an introducer trusts the new user too,
@@ -1915,7 +1938,7 @@ fn introducers_vouch_for_the_people_they_check() {
     let carol_key = alice.known_keys().pinned("carol").unwrap();
 
     rt.block_on(bob.sync_pins()).unwrap();
-    assert_eq!(bob.known_keys().pinned("carol"), Some(carol_key));
+    assert_eq!(bob.known_keys().pinned("carol"), Some(carol_key.clone()));
     assert_eq!(
         source_of(&bob, "carol"),
         Some(PinSource::Introduced { by: TESTER.into() })
@@ -1927,8 +1950,8 @@ fn introducers_vouch_for_the_people_they_check() {
     let carol = vault(&backend, "carol");
     rt.block_on(carol.accept_invitation(invite.introduction.as_ref().unwrap()))
         .unwrap();
-    assert_eq!(carol.known_keys().pinned("bob"), Some(bob_key));
-    assert_eq!(carol.known_keys().pinned("dave"), Some(dave_key));
+    assert_eq!(carol.known_keys().pinned("bob"), Some(bob_key.clone()));
+    assert_eq!(carol.known_keys().pinned("dave"), Some(dave_key.clone()));
 
     // One step only: bob can't make carol an introducer, and introduces her
     // to nobody.

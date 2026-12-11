@@ -196,7 +196,7 @@ pub fn whoami(connect: &ConnectArgs) -> Outcome {
     // This comes from the key pair that this machine just opened, not from
     // the server.
     println!("{}, whose key's fingerprint is", ctx.user);
-    println!("{}", show_fingerprint(&identity.public_key()));
+    println!("{}", show_fingerprint(identity.public_key()));
     // Older servers have no capabilities to show.
     if let Ok(account) = runtime.block_on(vault.remote().account()) {
         println!("can: {}", caps_text(account.caps));
