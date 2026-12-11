@@ -23,7 +23,7 @@ tower-http = { version = "0.6", features = ["cors"], optional = true }
 # Natively, the client does its own TLS, and servers sign S3 URLs. In a
 # browser, the browser does TLS and there is no server side.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { workspace = true }
 rusty-s3 = "0.10"
 webpki-roots = "1"
 

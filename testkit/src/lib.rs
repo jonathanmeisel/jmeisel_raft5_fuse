@@ -98,6 +98,9 @@ struct TestCert {
 }
 
 fn cert() -> &'static TestCert {
+    // Every TLS helper here comes through this, so it picks the provider
+    // first, as the real programs do in `main`.
+    raft5fs_proto::tls::install_provider();
     static CERT: std::sync::LazyLock<TestCert> = std::sync::LazyLock::new(|| {
         if let (Ok(cert), Ok(key)) = (std::env::var(CERT_ENV), std::env::var(KEY_ENV)) {
             return TestCert { cert, key };

@@ -15,7 +15,7 @@ raft5fs-crypto = { workspace = true }
 raft5fs-objstore = { workspace = true, features = ["fake"] }
 raft5fs-proto = { workspace = true }
 raft5fs-server = { workspace = true }
-rcgen = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tokio = { workspace = true, features = ["fs", "net"] }
 tokio-util = { workspace = true }
 tonic = { workspace = true }

@@ -28,7 +28,10 @@ raft5-shared = { git = "https://github.com/jonathanmeisel/jmeisel_raft5", versio
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 tokio-util = "0.7"
 prost = "0.14"
-tonic = { version = "0.14", features = ["tls-ring"] }
+tonic = { version = "0.14", features = ["tls-aws-lc"] }
+# aws-lc-rs, not ring: it has the hybrid X25519MLKEM768 key exchange, and
+# `prefer-post-quantum` offers it first. See `raft5fs_proto::tls`.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 tokio-stream = { version = "0.1", features = ["net"] }

@@ -17,8 +17,9 @@ How to build, test and change raft5fs. The design is in
 
 ## Building
 
-Needs a current stable Rust (edition 2024) and, for the mount, FUSE 3
-headers (`fuse3` / `libfuse3-dev`).
+Needs a current stable Rust (edition 2024), a C compiler (for aws-lc-rs,
+the TLS crypto), and, for the mount, FUSE 3 headers (`fuse3` /
+`libfuse3-dev`).
 
 ```sh
 cargo build --release                         # every binary

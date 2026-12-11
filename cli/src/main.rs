@@ -6,6 +6,7 @@ use commands::{Cli, run};
 mod commands;
 
 fn main() {
+    raft5fs_proto::tls::install_provider();
     // Search indexing runs behind the device's own work: the models use
     // half the cores, at most four, unless the user says otherwise.
     #[cfg(feature = "index")]

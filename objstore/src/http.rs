@@ -44,13 +44,14 @@ impl Default for HttpConfig {
 }
 
 /// An HTTP client for the object store. It uses TLS through rustls and
-/// `ring` (the provider that the rest of the workspace uses), trusts the
-/// system's roots and any extra ones, and refuses plaintext unless allowed.
+/// aws-lc-rs (the workspace's provider, see `raft5fs_proto::tls`), so it
+/// offers post-quantum key exchange. It trusts the system's roots and any
+/// extra ones, and refuses plaintext unless allowed.
 /// On Android, "the system's roots" are Mozilla's, built in (see
 /// `webpki_verifier`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn client(config: &HttpConfig) -> Result<reqwest::Client, Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut extra = Vec::new();
     if let Some(pem) = &config.extra_roots_pem {
         for cert in CertificateDer::pem_slice_iter(pem) {
@@ -175,7 +176,7 @@ mod tests {
     use super::*;
 
     fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-        Arc::new(rustls::crypto::ring::default_provider())
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider())
     }
 
     #[test]
