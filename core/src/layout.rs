@@ -284,6 +284,13 @@ pub(crate) const ENROLLMENT_PROOF_PREFIX: &[u8] = b"\x06v/";
 /// The prefix of every introduction; see `introductions`.
 pub(crate) const INTRODUCTIONS_PREFIX: &[u8] = b"\x06i/";
 
+/// The prefix of every account's key changes; see `accounts`.
+pub(crate) const KEY_CHANGES_PREFIX: &[u8] = b"\x06x/";
+
+/// The lowest suite that new keys and sealed items may use (one byte; none
+/// means 0, the legacy suite). See `accounts::min_suite`.
+pub(crate) const MIN_SUITE_KEY: &[u8] = b"\x04min_suite";
+
 /// The prefix of every deletion marker; see the layout notes above.
 pub(crate) const TOMBSTONE_PREFIX: &[u8] = &[0x05];
 

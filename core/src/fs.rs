@@ -116,8 +116,10 @@ where
 /// mount, and this leaves room for longer ones from the web app.
 const MAX_SEALED_NAME: usize = 1 << 10;
 
-/// The most that a grant's sealed key, or its sealed label, may take.
-const MAX_SEALED_GRANT: usize = 4 << 10;
+/// The most that a grant's sealed key, or its sealed label, may take. A
+/// post-quantum one is about 4.5 KiB: most of it is the ML-KEM ciphertext
+/// and the ML-DSA signature.
+const MAX_SEALED_GRANT: usize = 16 << 10;
 
 /// The most that a key record, or a sealed grantee list, may take. Both grow
 /// with a folder's history and sharing, but this leaves room for thousands of

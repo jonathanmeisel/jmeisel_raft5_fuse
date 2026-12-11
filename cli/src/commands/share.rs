@@ -222,6 +222,9 @@ pub fn people(connect: &ConnectArgs) -> Outcome {
                     PinSource::Checked => "safety code checked".to_string(),
                     PinSource::Invited => "through an invitation".to_string(),
                     PinSource::Introduced { by } => format!("introduced by {by}"),
+                    PinSource::Vouched => {
+                        "new key, vouched for by their old one: check the safety code".to_string()
+                    }
                 },
                 d.introducer,
             ),

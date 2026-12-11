@@ -344,6 +344,23 @@ pub struct AccountKeys {
     pub wrapped_private_key: Vec<u8>,
 }
 
+/// One change of a user's key pair, with its proof (raft5fs-crypto's
+/// `pq::check_key_change`). The servers keep it but can't make one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyChange {
+    pub old: Vec<u8>,
+    pub new: Vec<u8>,
+    pub proof: Vec<u8>,
+}
+
+/// A user's public key as the servers give it, with the changes that led
+/// to it, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServedKey {
+    pub key: Vec<u8>,
+    pub changes: Vec<KeyChange>,
+}
+
 /// What an account may do beyond what its grants allow, as a set of bits.
 /// Grants decide everything about existing files; these decide what an
 /// account may start.
@@ -488,7 +505,7 @@ pub struct LinkAccount {
 }
 
 /// The longest note that a link can hold.
-pub const MAX_LINK_NOTE: usize = 4096;
+pub const MAX_LINK_NOTE: usize = 8192;
 
 /// An account, as an administrator sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]

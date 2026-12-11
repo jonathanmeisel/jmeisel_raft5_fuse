@@ -14,18 +14,26 @@
 //!   everyone else it checked first-hand, and them to the new person
 //!   (`send_introductions`). Each recipient decides whether to trust it.
 //!
-//! The servers can withhold an invitation's proof or an introduction. That
-//! only leaves the safety codes to compare, as before. They can't make
-//! either one that checks.
+//! - When someone moves to a new key pair, the servers keep the change with
+//!   its proof. A pinned key is followed to the new one only through proofs
+//!   that check (`follow_key`). A proof by an SLH-DSA key-change key keeps
+//!   the pin's trust; a vouch by an old legacy key makes it `Vouched`, to
+//!   check in person.
+//!
+//! The servers can withhold an invitation's proof, an introduction or a
+//! key change. That only leaves the safety codes to compare, as before.
+//! They can't make any of them that checks.
 
 use std::collections::{BTreeMap, HashMap};
 
-use raft5fs_crypto::identity::{Introduced, PublicKey, seal_introduction};
+use raft5fs_crypto::identity::{
+    ChangeProof, Introduced, PublicKey, check_key_change, seal_introduction,
+};
 use raft5fs_crypto::invitation::new_invite_secret;
 use raft5fs_crypto::pins::{PendingInvite, PinEntry, PinSource};
 use raft5fs_proto::errno;
 use raft5fs_proto::invite::{Introduction as InviteIntroduction, Invite, InviterKey};
-use raft5fs_proto::types::{Caps, FsError};
+use raft5fs_proto::types::{Caps, FsError, KeyChange};
 
 use super::Vault;
 use super::merge::{Enrollment, Found, first_hand};
@@ -173,6 +181,46 @@ impl Vault {
         self.trust.lock().unwrap().warnings.clone()
     }
 
+    /// Follows `user`'s pinned key to the key the servers give now, through
+    /// the key changes they keep (see the module doc). Returns the new key
+    /// once it is pinned, or `None` if nothing is pinned, nothing changed,
+    /// or the changes don't lead there with proofs that check.
+    pub async fn follow_key(&self, user: &str) -> Result<Option<PublicKey>, FsError> {
+        let Some(pinned) = self.known.pinned(user) else {
+            return Ok(None);
+        };
+        let (served, changes) = self.remote.public_key_with_changes(user).await?;
+        if served == pinned {
+            return Ok(None);
+        }
+        let Some(proof) = follow_changes(user, &pinned, &served, &changes) else {
+            return Ok(None);
+        };
+        self.known
+            .set(user, &served)
+            .map_err(|e| FsError::new(errno::EIO, format!("cannot pin {user}'s new key: {e}")))?;
+        let details = self.pin_details(user);
+        let source = match proof {
+            ChangeProof::KeyChangeKey => details
+                .as_ref()
+                .map_or(PinSource::Checked, |d| d.source.clone()),
+            ChangeProof::Vouched => PinSource::Vouched,
+        };
+        let entry = PinEntry {
+            user: user.to_string(),
+            key: Some(served.clone()),
+            at: clock::now_secs(),
+            source,
+            introducer: details.is_some_and(|d| d.introducer),
+        };
+        if let Err(e) = self.merge_pins(false, &[entry], &[]).await {
+            eprintln!("trusted keys not merged with the servers' copy yet: {e}");
+        }
+        // Grants from them opened as untrusted before.
+        self.forget_all();
+        Ok(Some(served))
+    }
+
     /// After a safety code check of `user`: records that this account
     /// checked `key` itself, and shares it, as `share_pins` does.
     pub(super) async fn share_checked(&self, user: &str, key: PublicKey) {
@@ -255,7 +303,9 @@ impl Vault {
             eprintln!("introductions taken in, but not removed from the servers: {e}");
         }
         let introductions = self.introductions_for(me, before, merged);
-        for batch in introductions.chunks(500) {
+        // A post-quantum introduction is up to about 11 KiB, and one call's
+        // must fit in one server transaction.
+        for batch in introductions.chunks(100) {
             if let Err(e) = self.remote.put_introductions(batch.to_vec()).await {
                 eprintln!("introductions not sent: {e}");
                 return;
@@ -331,5 +381,82 @@ fn inviter_key(key: &PublicKey) -> InviterKey {
         InviterKey::Legacy(*key.x25519())
     } else {
         InviterKey::Digest(key.digest())
+    }
+}
+
+/// Whether `changes` lead from `from` to `to` with proofs that check for
+/// `user`, and if so, the weakest proof on the way. Changes before `from`
+/// are skipped.
+pub(super) fn follow_changes(
+    user: &str,
+    from: &PublicKey,
+    to: &PublicKey,
+    changes: &[KeyChange],
+) -> Option<ChangeProof> {
+    let mut at = from.clone();
+    let mut weakest = ChangeProof::KeyChangeKey;
+    for change in changes {
+        if change.old != at.as_bytes() {
+            continue;
+        }
+        let next = PublicKey::from_bytes(&change.new).ok()?;
+        if check_key_change(user, &at, &next, &change.proof).ok()? == ChangeProof::Vouched {
+            weakest = ChangeProof::Vouched;
+        }
+        at = next;
+    }
+    (at == *to).then_some(weakest)
+}
+
+#[cfg(test)]
+mod tests {
+    use raft5fs_crypto::identity::Identity;
+
+    use super::*;
+
+    fn change(user: &str, from: &Identity, to: &Identity) -> KeyChange {
+        KeyChange {
+            old: from.public_key().as_bytes().to_vec(),
+            new: to.public_key().as_bytes().to_vec(),
+            proof: from.prove_key_change(user, to.public_key()).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_chain_is_followed_only_through_proofs_that_check() {
+        let legacy = Identity::generate_legacy();
+        let first = legacy.upgraded();
+        let second = Identity::generate();
+        let (a, b, c) = (legacy.public_key(), first.public_key(), second.public_key());
+        let chain = [
+            change("dave", &legacy, &first),
+            change("dave", &first, &second),
+        ];
+
+        // The weakest proof on the way counts.
+        assert_eq!(
+            follow_changes("dave", a, c, &chain),
+            Some(ChangeProof::Vouched)
+        );
+        assert_eq!(
+            follow_changes("dave", b, c, &chain),
+            Some(ChangeProof::KeyChangeKey)
+        );
+        assert_eq!(
+            follow_changes("dave", a, b, &chain[..1]),
+            Some(ChangeProof::Vouched)
+        );
+        // Not to a key the chain doesn't end at, nor for another user.
+        assert_eq!(follow_changes("dave", a, b, &chain), None);
+        assert_eq!(follow_changes("erin", a, c, &chain), None);
+        // A change that someone else proved breaks the chain.
+        let eve = Identity::generate();
+        let forged = KeyChange {
+            proof: eve.prove_key_change("dave", second.public_key()).unwrap(),
+            ..chain[1].clone()
+        };
+        assert_eq!(follow_changes("dave", b, c, &[forged]), None);
+        // A missing link breaks it too.
+        assert_eq!(follow_changes("dave", a, c, &chain[1..]), None);
     }
 }

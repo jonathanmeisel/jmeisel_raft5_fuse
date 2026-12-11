@@ -603,7 +603,7 @@ test("an invitation makes keys trusted, and introducers vouch for who they check
     await wes.getByLabel("Their account name").fill("zoe");
     await wes.getByRole("button", { name: "Invite", exact: true }).click();
     link = await wes.getByLabel("Link to enroll in this app").inputValue();
-    expect(decodeURIComponent(link)).toContain("raft5fs-invite:2:");
+    expect(decodeURIComponent(link)).toContain("raft5fs-invite:3:");
     await expect(wes.getByText(/trust each other's keys with no safety codes/)).toBeVisible();
     await wes.getByRole("button", { name: "Done" }).click();
     await wes.getByRole("button", { name: "Close" }).click();

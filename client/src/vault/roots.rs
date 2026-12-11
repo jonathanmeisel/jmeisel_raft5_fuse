@@ -317,10 +317,15 @@ impl Vault {
                     return Some((text, LabelSource::Me));
                 }
             }
-            if let Some(pinned) = self.known.pinned(signer)
-                && let Ok(text) = self.identity.open_signed_label(&pinned, ino, sealed)
-            {
-                return Some((text, LabelSource::Checked));
+            if let Some(pinned) = self.known.pinned(signer) {
+                if let Ok(text) = self.identity.open_signed_label(&pinned, ino, sealed) {
+                    return Some((text, LabelSource::Checked));
+                }
+                if let Ok(Some(new)) = self.follow_key(signer).await
+                    && let Ok(text) = self.identity.open_signed_label(&new, ino, sealed)
+                {
+                    return Some((text, LabelSource::Checked));
+                }
             }
             if let Ok(served) = self.sender_key(signer).await
                 && let Ok(text) = self.identity.open_signed_label(&served, ino, sealed)

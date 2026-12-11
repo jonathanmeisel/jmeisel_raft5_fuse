@@ -826,7 +826,7 @@ fn sealed_values_have_size_limits() {
         sealed_key: vec![1; key],
         sealed_label: vec![1; label],
     };
-    for bad in [grant(8 << 10, 10), grant(10, 8 << 10)] {
+    for bad in [grant(32 << 10, 10), grant(10, 32 << 10)] {
         assert_eq!(
             errno(rt.block_on(remote.grant("bob", bad, Vec::new(), 0, Vec::new()))),
             libc::EINVAL

@@ -346,7 +346,10 @@ fn print_invitation(name: &str, (code, invitation): (String, Option<String>)) {
         Some(invitation) => {
             println!("invitation for {name} (as secret as a password -- for {name} alone):");
             println!("{invitation}");
-            if invitation.starts_with("raft5fs-invite:2:") {
+            let introduced = ["raft5fs-invite:2:", "raft5fs-invite:3:"]
+                .iter()
+                .any(|p| invitation.starts_with(p));
+            if introduced {
                 println!(
                     "it also lets you and {name} trust each other's keys with no safety codes, \
                      so send it over an end-to-end encrypted channel or in person"

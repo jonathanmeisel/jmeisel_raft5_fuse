@@ -48,13 +48,17 @@ pub enum PinSource {
     Invited,
     /// Someone that this account trusts to check keys introduced it.
     Introduced { by: String },
+    /// It replaced a key this account trusted, proved only by that old
+    /// legacy key (see `pq::ChangeProof::Vouched`). That proof fails if
+    /// X25519 does, so the key still needs checking in person.
+    Vouched,
 }
 
 impl PinSource {
     /// Whether the account checked the key itself. Only such keys are
     /// introduced on to others, so an introduction is one step at most.
     pub fn first_hand(&self) -> bool {
-        !matches!(self, PinSource::Introduced { .. })
+        !matches!(self, PinSource::Introduced { .. } | PinSource::Vouched)
     }
 }
 
@@ -101,10 +105,9 @@ pub fn seal_pins(identity: &Identity, user: &str, list: &PinList) -> Vec<u8> {
     let mut sorted: Vec<&PinEntry> = list.entries.iter().collect();
     sorted.sort_by(|a, b| a.user.cmp(&b.user));
     let version = if list.floor == SUITE_LEGACY
-        && sorted
-            .iter()
-            .all(|e| e.key.as_ref().is_none_or(PublicKey::is_legacy))
-    {
+        && sorted.iter().all(|e| {
+            e.key.as_ref().is_none_or(PublicKey::is_legacy) && e.source != PinSource::Vouched
+        }) {
         VERSION
     } else {
         VERSION_4
@@ -136,6 +139,7 @@ pub fn seal_pins(identity: &Identity, user: &str, list: &PinList) -> Vec<u8> {
                 plain.push(2);
                 put_bytes(&mut plain, by.as_bytes());
             }
+            PinSource::Vouched => plain.push(3),
         }
         plain.push(u8::from(entry.introducer));
     }
@@ -204,6 +208,7 @@ pub fn open_pins(identity: &Identity, user: &str, sealed: &[u8]) -> Result<PinLi
                 2 => PinSource::Introduced {
                     by: name(&mut r, what)?,
                 },
+                3 if version >= VERSION_4 => PinSource::Vouched,
                 _ => return Err(Error(what)),
             };
             (source, flag(&mut r, what)?)
@@ -376,9 +381,15 @@ mod tests {
         let sealed = seal_pins(&me, "me", &legacy);
         assert_eq!(sealed[0], VERSION, "older clients still read it");
         assert_eq!(open_pins(&me, "me", &sealed).unwrap(), legacy);
+        let mut carol = entry("carol", Some(3), 30);
+        carol.source = PinSource::Vouched;
         for list in [
             PinList {
                 entries: vec![entry("alice", Some(1), 10), bob],
+                ..legacy.clone()
+            },
+            PinList {
+                entries: vec![carol],
                 ..legacy.clone()
             },
             PinList {

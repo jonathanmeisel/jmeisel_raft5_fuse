@@ -52,6 +52,7 @@ usage: raft5fs-server --listen <ADDR> --token-key-file <PATH>
                       --backup-private-key <FILE> <backup options>
        raft5fs-server backup restore-objects <NAME> <object options>
                       <backup options>
+       raft5fs-server suite [<0|1>] <store options> <kv-seed-address>...
 
 Serving:
   --listen <ADDR>      address to serve clients on, e.g. 0.0.0.0:7700.
@@ -205,6 +206,12 @@ private key; `raft bootstrap <id> --restore-from OUT` starts a new store
 from it; `backup restore-objects NAME` copies the objects into the
 bucket the restored servers will use (--object-* options, same prefix
 as before). Then start the servers. The restored store has no snapshots.
+
+Suites: `suite` shows the lowest suite that new keys, grants, labels and
+introductions may use; `suite 1` raises it. Suite 0 is the legacy one
+(X25519 alone); suite 1 adds ML-KEM-768 and ML-DSA-65. Raise it only once
+every account has logged in with a client that has post-quantum keys:
+an account that hasn't can then no longer log in usefully.
 
 Backup options:
   --backup-endpoint <URL>, --backup-bucket <NAME>, --backup-region <NAME>,
@@ -864,6 +871,28 @@ async fn snapshot_command(a: Args) {
     result.unwrap_or_else(|e| fail(e));
 }
 
+async fn suite_command(a: Args) {
+    let mut positional = a.positional.iter().skip(1).peekable();
+    // A seed address always holds a ':' or a '/'.
+    let set = positional
+        .next_if(|p| !p.contains([':', '/']))
+        .map(|s| match s.as_str() {
+            "0" => raft5fs_crypto::identity::SUITE_LEGACY,
+            "1" => raft5fs_crypto::identity::SUITE_HYBRID,
+            _ => usage(&format!("suite takes 0 or 1, not {s:?}")),
+        });
+    let client = store_client(&a, positional.cloned().collect()).await;
+    if let Some(suite) = set {
+        accounts::set_min_suite(&client, suite)
+            .await
+            .unwrap_or_else(|e| fail(e));
+    }
+    match accounts::min_suite(&client).await {
+        Ok(suite) => println!("lowest suite: {suite}"),
+        Err(e) => fail(e),
+    }
+}
+
 /// Reads a key file that `backup keygen` wrote: the key in hex.
 fn read_key_file(path: &str) -> [u8; BACKUP_KEY_LEN] {
     let text = String::from_utf8(read_file(path)).unwrap_or_default();
@@ -1136,6 +1165,7 @@ fn main() {
         Some("user") => runtime.block_on(user_command(args)),
         Some("snapshot") => runtime.block_on(snapshot_command(args)),
         Some("backup") => runtime.block_on(backup_command(args)),
+        Some("suite") => runtime.block_on(suite_command(args)),
         _ => runtime.block_on(serve_command(args)),
     }
 }

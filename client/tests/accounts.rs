@@ -1330,7 +1330,7 @@ fn only_the_grantee_sets_a_grants_label() {
         libc::ENOENT
     );
     assert_eq!(
-        errno(rt.block_on(me.remote().set_grant_label(docs, vec![1; 8192]))),
+        errno(rt.block_on(me.remote().set_grant_label(docs, vec![1; 32 << 10]))),
         libc::EINVAL
     );
     let (link, secret) = rt

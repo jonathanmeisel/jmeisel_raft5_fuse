@@ -55,7 +55,8 @@ impl Vault {
             node = self.node(ino).await?;
         }
         let secrets = self
-            .checked_grantees(&node, ino, &granted)?
+            .checked_grantees(&node, ino, &granted)
+            .await?
             .into_values()
             .filter_map(|e| Some((e.user, e.link_secret?)))
             .collect();
@@ -105,6 +106,7 @@ impl Vault {
         // from `user` trusted, and sharing from an untrusted share must not
         // cause that.
         self.fresh_node(ino).await?;
+        self.follow_key(user).await?;
         let public_key = self.remote.public_key(user).await?;
         let public_key = self.known.check(user, &public_key)?;
         let mut expired_once = false;
@@ -123,7 +125,8 @@ impl Vault {
             let seq = granted.as_ref().map_or(0, |g| g.grantees_seq);
             let mut entries: Vec<GranteeEntry> = match &granted {
                 Some(granted) => self
-                    .checked_grantees(&node, ino, granted)?
+                    .checked_grantees(&node, ino, granted)
+                    .await?
                     .into_values()
                     .filter(|e| e.user != user)
                     .collect(),
@@ -276,8 +279,10 @@ impl Vault {
 
     /// Whether the key pinned for `user` differs from the one the server
     /// gives now: most likely, they enrolled again. False if none is
-    /// pinned.
+    /// pinned, or if their key changes lead to the new key with proofs that
+    /// check: it is then pinned (`follow_key`).
     pub async fn key_changed(&self, user: &str) -> Result<bool, FsError> {
+        self.follow_key(user).await?;
         let Some(pinned) = self.known.pinned(user) else {
             return Ok(false);
         };

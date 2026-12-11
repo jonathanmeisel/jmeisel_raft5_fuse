@@ -28,10 +28,14 @@ use raft5fs_proto::errno;
 /// to come back from a trip, and to mark the introducer (see the client's
 /// `merge_pins`).
 pub const INTRODUCTION_LIFETIME_SECS: u64 = 30 * 24 * 60 * 60;
-/// The most introductions that one call may leave, and the most bytes in
-/// one: an introduction is a name, two keys and a box.
-pub const MAX_INTRODUCTIONS: usize = 1000;
-pub const MAX_INTRODUCTION_BYTES: usize = 1024;
+/// The most introductions that one call may leave, the most bytes in one,
+/// and the most bytes in all of them, which one transaction must hold. An
+/// introduction is a name, two keys and a box.
+pub const MAX_INTRODUCTIONS: usize = 500;
+pub const MAX_INTRODUCTIONS_TOTAL: usize = 6 << 20;
+/// A post-quantum introduction holds up to two key bundles of about
+/// 3.2 KiB, as well as the ciphertext and the signature.
+pub const MAX_INTRODUCTION_BYTES: usize = 16 << 10;
 
 /// One introduction as the servers keep it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +85,12 @@ pub async fn put(
             format!("at most {MAX_INTRODUCTIONS} introductions at once"),
         ));
     }
+    if introductions.iter().map(|i| i.sealed.len()).sum::<usize>() > MAX_INTRODUCTIONS_TOTAL {
+        return Err(FsError::new(
+            errno::EINVAL,
+            "too many introduction bytes at once",
+        ));
+    }
     for i in introductions {
         check_username(&i.recipient)?;
         check_username(&i.subject)?;
@@ -98,6 +108,8 @@ pub async fn put(
             ));
         }
     }
+    let sealed: Vec<&[u8]> = introductions.iter().map(|i| i.sealed.as_slice()).collect();
+    crate::accounts::check_sealed_suites(client, &sealed, &[]).await?;
     let made = clock::now_secs().to_be_bytes();
     run_txn(client, |txn| async move {
         for i in introductions {

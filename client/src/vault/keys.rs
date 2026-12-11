@@ -103,10 +103,13 @@ impl Vault {
     ///   version, or if the server lists a user that the sealed list does
     ///   not have, or lists them differently.
     /// - Returns `EPERM` if a different key is pinned here for a user.
+    /// - A user who moved to a new key pair since the list was sealed keeps
+    ///   their place, with the new key, if their key changes lead to it
+    ///   with proofs that check (`trust::follow_changes`).
     /// - Leaves out users with no keys (their account was deleted).
     /// - Leaves out users on the sealed list that the server no longer
     ///   lists, because removing a grant needs no approval.
-    pub(super) fn checked_grantees(
+    pub(super) async fn checked_grantees(
         &self,
         node: &Node,
         ino: u64,
@@ -150,11 +153,27 @@ impl Vault {
                     grantee.user
                 )));
             };
+            let mut entry = entry.clone();
             if entry.public_key.as_bytes() != grantee.public_key.as_slice() {
-                return Err(mismatch(format!(
-                    "{}'s key isn't the one their grant was sealed to",
-                    grantee.user
-                )));
+                let not_sealed_to = || {
+                    mismatch(format!(
+                        "{}'s key isn't the one their grant was sealed to",
+                        grantee.user
+                    ))
+                };
+                let (served, changes) = self.remote.public_key_with_changes(&grantee.user).await?;
+                if served.as_bytes() != grantee.public_key.as_slice()
+                    || super::trust::follow_changes(
+                        &grantee.user,
+                        &entry.public_key,
+                        &served,
+                        &changes,
+                    )
+                    .is_none()
+                {
+                    return Err(not_sealed_to());
+                }
+                entry.public_key = served;
             }
             if entry.writable != grantee.writable {
                 return Err(mismatch(format!(
@@ -168,10 +187,11 @@ impl Vault {
             // accept.
             if let Some(pinned) = self.known.pinned(&grantee.user)
                 && pinned != entry.public_key
+                && self.follow_key(&grantee.user).await?.as_ref() != Some(&entry.public_key)
             {
                 self.known.check(&grantee.user, &entry.public_key)?;
             }
-            out.insert(grantee.user.clone(), entry.clone());
+            out.insert(grantee.user.clone(), entry);
         }
         Ok(out)
     }
@@ -271,7 +291,7 @@ impl Vault {
                         .collect(),
                     ..node.clone()
                 };
-                let listed = self.checked_grantees(&current, ino, &checked)?;
+                let listed = self.checked_grantees(&current, ino, &checked).await?;
                 for grantee in node.grantees {
                     let sealed = match listed.get(&grantee.user) {
                         _ if ino == top && drop == Some(grantee.user.as_str()) => Vec::new(),
@@ -359,16 +379,30 @@ impl Vault {
                 .map_err(|e| refused(e.to_string()))?;
             return Ok((version, key, None));
         }
-        if let Some(pinned) = self.known.pinned(sender)
-            && let Ok((version, key)) = self.identity.open_grant(&pinned, ino, sealed)
-        {
-            return Ok((version, key, None));
+        if let Some(pinned) = self.known.pinned(sender) {
+            if let Ok((version, key)) = self.identity.open_grant(&pinned, ino, sealed) {
+                return Ok((version, key, None));
+            }
+            // They may have moved to a new key pair since this was pinned.
+            if let Ok(Some(new)) = self.follow_key(sender).await
+                && let Ok((version, key)) = self.identity.open_grant(&new, ino, sealed)
+            {
+                return Ok((version, key, None));
+            }
         }
-        let served = self.sender_key(sender).await?;
-        let (version, key) = self
-            .identity
-            .open_grant(&served, ino, sealed)
-            .map_err(|e| refused(e.to_string()))?;
+        let mut served = self.sender_key(sender).await?;
+        let opened = match self.identity.open_grant(&served, ino, sealed) {
+            Ok(opened) => opened,
+            // The key kept from before may be one they have since replaced.
+            Err(_) => {
+                self.senders.lock().unwrap().remove(sender);
+                served = self.sender_key(sender).await?;
+                self.identity
+                    .open_grant(&served, ino, sealed)
+                    .map_err(|e| refused(e.to_string()))?
+            }
+        };
+        let (version, key) = opened;
         let untrusted = Untrusted {
             sender: sender.to_string(),
             key: served,

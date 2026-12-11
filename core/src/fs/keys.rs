@@ -41,7 +41,11 @@ impl FsCore {
     /// A public link needs only the key of who sealed its grant, to open it.
     /// Its holders are strangers, so for any other name they get one refusal,
     /// which doesn't say whether the account exists.
-    pub async fn public_key(&self, caller: &Caller, user: &str) -> Result<Vec<u8>, FsError> {
+    pub async fn public_key(
+        &self,
+        caller: &Caller,
+        user: &str,
+    ) -> Result<raft5fs_proto::types::ServedKey, FsError> {
         if caller.user.starts_with(raft5fs_proto::types::LINK_PREFIX)
             && !self.sealed_a_grant_to(caller, user).await?
         {
@@ -50,9 +54,8 @@ impl FsCore {
                 "a public link can only ask for the key of who shared its folder",
             ));
         }
-        crate::accounts::get(&self.client, user)
+        crate::accounts::served_key(&self.client, user)
             .await?
-            .map(|keys| keys.public_key)
             .ok_or_else(|| FsError::new(errno::ENOENT, format!("{user} hasn't enrolled")))
     }
 
@@ -102,6 +105,12 @@ impl FsCore {
     ) -> Result<(), FsError> {
         grants::check_username(grantee)?;
         check_sealed_grant(&grant.sealed_key, &grant.sealed_label, sealed_grantees)?;
+        crate::accounts::check_sealed_suites(
+            &self.client,
+            &[&grant.sealed_key],
+            &[&grant.sealed_label],
+        )
+        .await?;
         let ino = grant.ino;
         let changed = run_txn(&self.client, move |txn| async move {
             self.guard(&txn, caller, ino, true).await?;
@@ -182,6 +191,7 @@ impl FsCore {
     ) -> Result<(), FsError> {
         crate::accounts::refuse_link(&caller.user)?;
         check_sealed_size("a grant's label", sealed_label, MAX_SEALED_GRANT)?;
+        crate::accounts::check_sealed_suites(&self.client, &[], &[sealed_label]).await?;
         run_txn(&self.client, move |txn| async move {
             let Some(row) = txn
                 .read_one(&grants::grant_key(ino, &caller.user))
@@ -228,6 +238,7 @@ impl FsCore {
         }
         check_grantees_version(new.ino, sealed_grantees, 1)?;
         check_sealed_grant(sealed_key, sealed_label, sealed_grantees)?;
+        crate::accounts::check_sealed_suites(&self.client, &[sealed_key], &[sealed_label]).await?;
         check_sealed_size("a key record", &new.keys, MAX_SEALED_RECORD)?;
         let dirent = &dirent_key(ROOT_INO, OsStr::new(&new.ino.to_string()));
         let grant = &Grant {
@@ -312,6 +323,11 @@ impl FsCore {
                 check_sealed_size("a grant's key", sealed, MAX_SEALED_GRANT)?;
             }
         }
+        let sealed: Vec<&[u8]> = rotations
+            .iter()
+            .flat_map(|r| r.grants.iter().map(|(_, s)| s.as_slice()))
+            .collect();
+        crate::accounts::check_sealed_suites(&self.client, &sealed, &[]).await?;
         let changed = |what: String| Err(FsError::new(errno::EAGAIN, what).into());
         let removed = run_txn(&self.client, move |txn| async move {
             // The grants removed, for the log: node and user.

@@ -49,7 +49,8 @@ service Fs {
   // Sets up an account's keys, one time, with a code from an administrator.
   rpc Enrol(EnrolRequest) returns (EmptyResponse);
   // Replaces the parts of an account that come from the password. The key
-  // pair does not change.
+  // pair does not change, unless the request proves a key change (see
+  // `ChangePasswordRequest.key_change_proof`).
   rpc ChangePassword(ChangePasswordRequest) returns (EmptyResponse);
 
   rpc GetAttr(InodeRequest) returns (AttrResponse);
@@ -81,6 +82,7 @@ service Fs {
   rpc ListGrants(ListGrantsRequest) returns (GrantListResponse);
   // Every snapshot there is, oldest first.
   rpc ListSnapshots(NoArgs) returns (SnapshotListResponse);
+  // A user's public key, and the key changes that led to it.
   rpc PublicKey(PublicKeyRequest) returns (PublicKeyResponse);
   // Grants a directory, and everything below it, to a user. It replaces any
   // grant of it that the user had. Needs read-write access to the
@@ -419,6 +421,15 @@ message ChangePasswordRequest {
   string username = 1;
   bytes old_auth = 2;
   AccountKeys keys = 3;
+  // Protocol 15. With a proof (raft5fs-crypto's `pq::check_key_change`),
+  // `keys` can hold a new key pair. The servers keep the change, so that
+  // others can follow it from the key they trust.
+  bytes key_change_proof = 4;
+  // With a key change: the account's trusted keys, sealed again for the
+  // new key pair, to replace the list at `pins_version`, in the same
+  // transaction. Empty if the account has none.
+  bytes resealed_pins = 5;
+  uint64 pins_version = 6;
 }
 
 message InodeRequest {
@@ -622,6 +633,15 @@ message PublicKeyResponse {
     bytes key = 1;
     Error error = 2;
   }
+  // Protocol 15: the user's key changes, oldest first. Each one's `new`
+  // is the next one's `old`, and the last one's `new` is `key`.
+  repeated KeyChange changes = 3;
+}
+
+message KeyChange {
+  bytes old = 1;
+  bytes new = 2;
+  bytes proof = 3;
 }
 
 message GrantRequest {

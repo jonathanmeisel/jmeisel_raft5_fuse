@@ -2060,6 +2060,7 @@ impl Fs {
                 let (how, by) = match details.as_ref().map(|d| &d.source) {
                     Some(PinSource::Invited) => ("invited", None),
                     Some(PinSource::Introduced { by }) => ("introduced", Some(by.clone())),
+                    Some(PinSource::Vouched) => ("vouched", None),
                     _ => ("checked", None),
                 };
                 people.push(Person {

@@ -513,11 +513,17 @@ impl Fs for FsService {
         let changed = match r.keys {
             None => Err(FsError::new(errno::EINVAL, "a password change needs keys")),
             Some(keys) => {
+                let upgrade = (!r.key_change_proof.is_empty()).then(|| accounts::KeyUpgrade {
+                    proof: &r.key_change_proof,
+                    resealed_pins: &r.resealed_pins,
+                    pins_version: r.pins_version,
+                });
                 accounts::change_password(
                     self.core.client(),
                     &r.username,
                     &r.old_auth,
                     &keys.into(),
+                    upgrade,
                 )
                 .await
             }

@@ -291,7 +291,7 @@ async fn account_keys(
     let account = AccountKeys {
         salt: salt.to_vec(),
         kdf_params: params.encode().to_vec(),
-        verifier: verifier(&keys.auth).to_vec(),
+        verifier: verifier(keys.auth.as_ref()).to_vec(),
         public_key: identity.public_key().as_bytes().to_vec(),
         wrapped_private_key: identity.wrap(&keys.kek, username),
     };
@@ -339,7 +339,28 @@ impl Remote {
 
     /// `connect`, keeping what went wrong: `EHOSTUNREACH` if it couldn't
     /// connect, or the login's own error (`EACCES` for a refused one).
+    ///
+    /// A legacy account moves to post-quantum keys here, on its first login
+    /// to servers that keep them (`upgrade_keys`). If that fails, the login
+    /// still stands, and the next one tries again.
     pub async fn open(
+        addresses: &[String],
+        credentials: Credentials,
+        tls: Option<ClientTlsConfig>,
+    ) -> Result<Self, FsError> {
+        let remote = Self::dial(addresses, credentials, tls)
+            .await
+            .map_err(|why| FsError::new(errno::EHOSTUNREACH, why))?;
+        remote.login().await?;
+        if let Err(e) = remote.upgrade_keys().await {
+            eprintln!("your account's keys aren't post-quantum yet: {e}");
+        }
+        Ok(remote)
+    }
+
+    /// `open` without the move to post-quantum keys, as a client from
+    /// before protocol 15 logs in. For tests of that move.
+    pub async fn open_without_upgrade(
         addresses: &[String],
         credentials: Credentials,
         tls: Option<ClientTlsConfig>,
@@ -442,13 +463,50 @@ impl Remote {
         params: KdfParams,
         introduction: Option<&InviteIntroduction>,
     ) -> Result<PublicKey, FsError> {
+        Self::enrol_as(
+            addresses,
+            tls,
+            credentials,
+            code,
+            params,
+            introduction,
+            false,
+        )
+        .await
+    }
+
+    /// `enrol` with a legacy key pair (X25519 alone), as a client from
+    /// before protocol 15 makes. For tests of the move to post-quantum keys.
+    pub async fn enrol_legacy(
+        addresses: &[String],
+        tls: Option<ClientTlsConfig>,
+        credentials: Credentials,
+        code: &str,
+        params: KdfParams,
+    ) -> Result<PublicKey, FsError> {
+        Self::enrol_as(addresses, tls, credentials, code, params, None, true).await
+    }
+
+    async fn enrol_as(
+        addresses: &[String],
+        tls: Option<ClientTlsConfig>,
+        credentials: Credentials,
+        code: &str,
+        params: KdfParams,
+        introduction: Option<&InviteIntroduction>,
+        legacy: bool,
+    ) -> Result<PublicKey, FsError> {
         let username = credentials.username.clone();
         let password = Zeroizing::new(credentials.password.clone());
         let (username, password) = (username.as_str(), password.as_str());
         let remote = Self::dial(addresses, credentials, tls)
             .await
             .map_err(|e| FsError::new(errno::EIO, e))?;
-        let identity = remote.new_identity();
+        let identity = if legacy {
+            Identity::generate_legacy()
+        } else {
+            remote.new_identity()
+        };
         let (keys, _) = account_keys(username, password, params, &identity).await?;
         let invite_proof = introduction.map_or_else(Vec::new, |intro| {
             invite_proof(
@@ -502,6 +560,7 @@ impl Remote {
             username: self.username.clone(),
             old_auth,
             keys: Some(keys),
+            ..Default::default()
         };
         self.call_with(Retry::Once, req, |mut c, req| async move {
             c.change_password(req).await
@@ -510,6 +569,97 @@ impl Remote {
         .into_result()?;
         *self.secret.write().unwrap() = Secret::Keys(new_keys);
         Ok(())
+    }
+
+    /// Moves a legacy account to post-quantum keys: a new key pair that
+    /// keeps the X25519 key, proved by the old one. Returns whether it
+    /// moved. Does nothing on servers before protocol 15, for an account
+    /// with post-quantum keys already, and for a public link (its folder's
+    /// writers give it a new key pair).
+    ///
+    /// - The account's trusted keys are sealed again for the new key pair,
+    ///   and go to the servers in the same transaction as the key change.
+    /// - If the answer is lost, this logs in again to learn which key pair
+    ///   the servers kept, so the account never loses the one in use.
+    pub async fn upgrade_keys(&self) -> Result<bool, FsError> {
+        let Some(old) = self.identity() else {
+            return Err(FsError::new(errno::EACCES, "not logged in"));
+        };
+        if self.protocol < since::POST_QUANTUM
+            || !old.is_legacy()
+            || self.username.starts_with(raft5fs_proto::types::LINK_PREFIX)
+        {
+            return Ok(false);
+        }
+        let Some(keys) = self.unlock_keys() else {
+            return Err(FsError::new(errno::EACCES, "not logged in"));
+        };
+        let settings = self
+            .first_answer("a prelogin", |mut c| {
+                let req = PreloginRequest {
+                    username: self.username.clone(),
+                };
+                async move { c.prelogin(req).await }
+            })
+            .await?
+            .into_result()?;
+        let user = self.username.as_str();
+        for _ in 0..3 {
+            let new = old.upgraded();
+            let proof = old
+                .prove_key_change(user, new.public_key())
+                .map_err(|e| FsError::new(errno::EIO, e.to_string()))?;
+            let (pins_version, sealed) = self.get_pins().await?;
+            let resealed_pins = if sealed.is_empty() {
+                Vec::new()
+            } else {
+                let list = raft5fs_crypto::pins::open_pins(&old, user, &sealed)
+                    .map_err(|e| FsError::new(errno::EIO, format!("trusted keys: {e}")))?;
+                raft5fs_crypto::pins::seal_pins(&new, user, &list)
+            };
+            let req = ChangePasswordRequest {
+                username: user.to_string(),
+                old_auth: keys.auth.to_vec(),
+                keys: Some(AccountKeys {
+                    salt: settings.salt.clone(),
+                    kdf_params: settings.params.clone(),
+                    verifier: verifier(keys.auth.as_ref()).to_vec(),
+                    public_key: new.public_key().as_bytes().to_vec(),
+                    wrapped_private_key: new.wrap(&keys.kek, user),
+                }),
+                key_change_proof: proof,
+                resealed_pins,
+                pins_version,
+            };
+            let sent = self
+                .call_with(Retry::Once, req, |mut c, req| async move {
+                    c.change_password(req).await
+                })
+                .await
+                .and_then(|r| r.into_result());
+            match sent {
+                Ok(()) => {
+                    *self.identity.write().unwrap() = Some(Arc::new(new));
+                    return Ok(true);
+                }
+                // Another device changed the trusted keys: seal them again.
+                Err(e) if e.errno == errno::EAGAIN => continue,
+                Err(e) => {
+                    // The change may have gone through with its answer
+                    // lost: take whatever key pair the servers hold now.
+                    if self.login_and_unwrap(true).await.is_ok()
+                        && self.identity().is_some_and(|id| !id.is_legacy())
+                    {
+                        return Ok(true);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Err(FsError::new(
+            errno::EAGAIN,
+            "the trusted keys kept changing during the key upgrade",
+        ))
     }
 
     /// A client that reads snapshot `name`. It uses the same servers and
@@ -575,6 +725,12 @@ impl Remote {
     /// use `call`, which logs in itself when a session is refused: a login
     /// must work with no session, and must not recurse.
     async fn login(&self) -> Result<(), FsError> {
+        self.login_and_unwrap(false).await
+    }
+
+    /// `login`. With `fresh`, it unwraps the private key the servers hold
+    /// even when this client has one already.
+    async fn login_and_unwrap(&self, fresh: bool) -> Result<(), FsError> {
         let mut req = LoginRequest {
             username: self.username.clone(),
             auth: Vec::new(),
@@ -620,7 +776,7 @@ impl Remote {
             .await?
             .into_result()?;
         if let Some(keys) = derived
-            && self.identity().is_none()
+            && (fresh || self.identity().is_none())
         {
             // The server accepted `auth`, so the password was correct. If
             // the private key does not open now, it was changed, not
@@ -1021,17 +1177,28 @@ impl Remote {
 
     /// `user`'s public key, as the server has it.
     pub async fn public_key(&self, user: &str) -> Result<PublicKey, FsError> {
+        Ok(self.public_key_with_changes(user).await?.0)
+    }
+
+    /// `user`'s public key, and the changes that led to it, oldest first
+    /// (none before protocol 15). Only the proofs in the changes say they
+    /// are real.
+    pub async fn public_key_with_changes(
+        &self,
+        user: &str,
+    ) -> Result<(PublicKey, Vec<raft5fs_proto::types::KeyChange>), FsError> {
         let req = PublicKeyRequest {
             username: user.to_string(),
         };
-        let bytes = self
+        let served = self
             .call_with(Retry::ReadOnly, req, |mut c, req| async move {
                 c.public_key(req).await
             })
             .await?
             .into_result()?;
-        PublicKey::from_bytes(&bytes)
-            .map_err(|_| FsError::new(errno::EIO, format!("{user}'s public key is malformed")))
+        let key = PublicKey::from_bytes(&served.key)
+            .map_err(|_| FsError::new(errno::EIO, format!("{user}'s public key is malformed")))?;
+        Ok((key, served.changes))
     }
 
     /// Grants `grant.ino` to `user`, with the node's new grantee list
@@ -1658,10 +1825,14 @@ impl Remote {
         .into_result()
     }
 
-    /// A key pair for a new account. It is a legacy one (X25519 alone)
-    /// while the servers can't keep post-quantum keys.
+    /// A key pair for a new account. It is a legacy one (X25519 alone) on
+    /// servers that can't keep post-quantum keys.
     pub fn new_identity(&self) -> Identity {
-        Identity::generate_legacy()
+        if self.protocol >= since::POST_QUANTUM {
+            Identity::generate()
+        } else {
+            Identity::generate_legacy()
+        }
     }
 
     /// Makes the account for a public link to folder `folder`: `user`, with

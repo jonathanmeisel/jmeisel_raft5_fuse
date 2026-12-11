@@ -10,10 +10,10 @@ use crate::pb;
 use crate::types::{
     AccountInfo, AccountKeys, AccountKind, Activity, ActivityOp, ActivityPage, Attr,
     BLOCK_RANDOM_LEN, BlockRef, BlockUpload, BlockUrl, Caps, ChunkBody, ChunkWrite, Chunks,
-    ClaimOutcome, DirItem, FolderSize, FsError, Grant, GrantedNode, Grantee, KeyPath, Kind, Layout,
-    LinkAccount, ObjectGrid, Offer, Orphan, PreparedUpload, PruneClaim, ResealedName, Rotation,
-    SealedChunk, SealedEntryName, SetAttr, SetTime, SnapshotInfo, Storage, Unpruned, Unreachable,
-    UserEntry, VolumeInfo, WriteBody,
+    ClaimOutcome, DirItem, FolderSize, FsError, Grant, GrantedNode, Grantee, KeyChange, KeyPath,
+    Kind, Layout, LinkAccount, ObjectGrid, Offer, Orphan, PreparedUpload, PruneClaim, ResealedName,
+    Rotation, SealedChunk, SealedEntryName, ServedKey, SetAttr, SetTime, SnapshotInfo, Storage,
+    Unpruned, Unreachable, UserEntry, VolumeInfo, WriteBody,
 };
 
 fn malformed(what: &str) -> FsError {
@@ -929,10 +929,50 @@ result_response! {
         .collect()),
 }
 
-result_response! {
-    PublicKeyResponse, public_key_response::Key, "public key", Vec<u8>,
-    encode: |key| key,
-    decode: |k| Ok(k),
+impl From<Result<ServedKey, FsError>> for pb::PublicKeyResponse {
+    fn from(r: Result<ServedKey, FsError>) -> Self {
+        use pb::public_key_response::Result as R;
+        match r {
+            Ok(served) => Self {
+                result: Some(R::Key(served.key)),
+                changes: served
+                    .changes
+                    .into_iter()
+                    .map(|c| pb::KeyChange {
+                        old: c.old,
+                        new: c.new,
+                        proof: c.proof,
+                    })
+                    .collect(),
+            },
+            Err(e) => Self {
+                result: Some(R::Error(e.into())),
+                changes: Vec::new(),
+            },
+        }
+    }
+}
+
+impl pb::PublicKeyResponse {
+    pub fn into_result(self) -> Result<ServedKey, FsError> {
+        use pb::public_key_response::Result as R;
+        match self.result {
+            Some(R::Key(key)) => Ok(ServedKey {
+                key,
+                changes: self
+                    .changes
+                    .into_iter()
+                    .map(|c| KeyChange {
+                        old: c.old,
+                        new: c.new,
+                        proof: c.proof,
+                    })
+                    .collect(),
+            }),
+            Some(R::Error(e)) => Err(e.into()),
+            None => Err(malformed("public key")),
+        }
+    }
 }
 
 impl From<Result<Chunks, FsError>> for pb::ReadChunksResponse {

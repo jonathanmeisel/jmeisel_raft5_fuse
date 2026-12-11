@@ -33,7 +33,7 @@
 //! or store anything under it (`refuse_link`).
 
 use raft5_client::{Client, Consistency, Error as KvError, Transaction};
-use raft5fs_crypto::identity::LEGACY_KEY_LEN as PUBLIC_KEY_LEN;
+use raft5fs_crypto::identity::{PublicKey, SUITE_LEGACY, check_key_change};
 use raft5fs_crypto::password::{
     KdfParams, SALT_LEN, check_verifier, enrolment_code_hash, new_enrolment_code,
 };
@@ -41,15 +41,15 @@ use raft5fs_crypto::password::{
 use crate::fs::{TxnError, run_txn};
 use crate::layout::{
     ACCOUNT_INFO_PREFIX, ACCOUNT_KEYS_PREFIX, ENROLLMENT_PROOF_PREFIX, ENROLMENT_PREFIX,
-    PINS_PREFIX, usage_key,
+    KEY_CHANGES_PREFIX, MIN_SUITE_KEY, PINS_PREFIX, usage_key,
 };
 use crate::timing::next_key;
 use crate::view::{ReadKeys, exactly};
 use raft5fs_proto::clock;
 use raft5fs_proto::errno;
 use raft5fs_proto::types::{
-    AccountInfo, AccountKeys, AccountKind, Caps, FsError, LINK_PREFIX, LinkAccount, MAX_LINK_NOTE,
-    UserEntry,
+    AccountInfo, AccountKeys, AccountKind, Caps, FsError, KeyChange, LINK_PREFIX, LinkAccount,
+    MAX_LINK_NOTE, ServedKey, UserEntry,
 };
 
 pub(crate) fn keys_key(user: &str) -> Vec<u8> {
@@ -66,6 +66,12 @@ fn code_key(user: &str) -> Vec<u8> {
 
 fn pins_key(user: &str) -> Vec<u8> {
     let mut key = PINS_PREFIX.to_vec();
+    key.extend_from_slice(user.as_bytes());
+    key
+}
+
+fn changes_key(user: &str) -> Vec<u8> {
+    let mut key = KEY_CHANGES_PREFIX.to_vec();
     key.extend_from_slice(user.as_bytes());
     key
 }
@@ -96,8 +102,9 @@ pub async fn enrollment(client: &Client, user: &str) -> Result<(Vec<u8>, Vec<u8>
 }
 
 /// The most that an account's sealed trusted keys may take: some thousands
-/// of users.
-pub const MAX_PINS_BYTES: usize = 256 * 1024;
+/// of legacy keys, or some hundreds of post-quantum ones (about 3.2 KiB
+/// each).
+pub const MAX_PINS_BYTES: usize = 1 << 20;
 
 /// `user`'s sealed trusted keys and their version: 0 and nothing if they
 /// have none. The servers keep them only to give back; they can't open
@@ -133,22 +140,152 @@ pub async fn put_pins(
         return Err(FsError::new(errno::EINVAL, "too many trusted keys"));
     }
     run_txn(client, |txn| async move {
-        let current = match txn.read_one(&pins_key(user)).await?.value {
-            Some(stored) => decode_pins(user, &stored)?.0,
-            None => 0,
-        };
-        if current != expected {
-            return Err(
-                FsError::new(errno::EAGAIN, "the trusted keys changed in the meantime").into(),
-            );
-        }
-        let mut stored = (current + 1).to_be_bytes().to_vec();
-        stored.extend_from_slice(sealed);
-        txn.write(&pins_key(user), Some(&stored)).await?;
+        let version = write_pins(&txn, user, expected, sealed).await?;
         txn.commit().await?;
-        Ok(current + 1)
+        Ok(version)
     })
     .await
+}
+
+/// `put_pins` in `txn`, which the caller commits.
+async fn write_pins(
+    txn: &Transaction,
+    user: &str,
+    expected: u64,
+    sealed: &[u8],
+) -> Result<u64, TxnError> {
+    let current = match txn.read_one(&pins_key(user)).await?.value {
+        Some(stored) => decode_pins(user, &stored)?.0,
+        None => 0,
+    };
+    if current != expected {
+        return Err(FsError::new(errno::EAGAIN, "the trusted keys changed in the meantime").into());
+    }
+    let mut stored = (current + 1).to_be_bytes().to_vec();
+    stored.extend_from_slice(sealed);
+    txn.write(&pins_key(user), Some(&stored)).await?;
+    Ok(current + 1)
+}
+
+/// The lowest suite that new public keys, grants, labels and
+/// introductions may use (raft5fs-crypto's `SUITE_LEGACY`, `SUITE_HYBRID`).
+/// An admin raises it once every account has post-quantum keys.
+pub async fn min_suite(client: &Client) -> Result<u8, FsError> {
+    Ok(client
+        .read_one(MIN_SUITE_KEY)
+        .await?
+        .value
+        .and_then(|v| v.first().copied())
+        .unwrap_or(SUITE_LEGACY))
+}
+
+/// Sets `min_suite`.
+pub async fn set_min_suite(client: &Client, suite: u8) -> Result<(), FsError> {
+    run_txn(client, |txn| async move {
+        txn.write(MIN_SUITE_KEY, Some(&[suite])).await?;
+        txn.commit().await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Refuses (`EPERM`) a legacy public key once `min_suite` is above it.
+async fn check_suite(client: &Client, public_key: &[u8]) -> Result<(), FsError> {
+    let legacy = PublicKey::from_bytes(public_key).is_ok_and(|k| k.is_legacy());
+    if legacy && min_suite(client).await? > SUITE_LEGACY {
+        return Err(FsError::new(
+            errno::EPERM,
+            "this filesystem needs post-quantum keys: update raft5fs",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses (`EPERM`) sealed grants and introductions (`sealed`) or labels
+/// (`labels`) in the legacy suite once `min_suite` is above it. Empty ones
+/// (a grant being removed) don't count. Reads the setting only if one is
+/// legacy.
+pub(crate) async fn check_sealed_suites(
+    client: &Client,
+    sealed: &[&[u8]],
+    labels: &[&[u8]],
+) -> Result<(), FsError> {
+    use raft5fs_crypto::identity::{label_suite, sealed_suite};
+    let legacy = sealed
+        .iter()
+        .any(|s| !s.is_empty() && sealed_suite(s) == SUITE_LEGACY)
+        || labels
+            .iter()
+            .any(|s| !s.is_empty() && label_suite(s) == SUITE_LEGACY);
+    if legacy && min_suite(client).await? > SUITE_LEGACY {
+        return Err(FsError::new(
+            errno::EPERM,
+            "this filesystem needs post-quantum sealing: update raft5fs, and the recipient \
+             must log in once with it",
+        ));
+    }
+    Ok(())
+}
+
+/// The most bytes a key change's proof may take: an SLH-DSA signature,
+/// with room to spare.
+pub const MAX_KEY_CHANGE_PROOF: usize = 16 << 10;
+
+/// `user`'s public key with its changes, read together so the chain ends
+/// at the key. `None` if they haven't enrolled.
+pub async fn served_key(client: &Client, user: &str) -> Result<Option<ServedKey>, FsError> {
+    run_txn(client, |txn| async move {
+        let [keys, changes] = exactly(txn.read_many(&[keys_key(user), changes_key(user)]).await?);
+        let Some(keys) = keys.value else {
+            return Ok(None);
+        };
+        Ok(Some(ServedKey {
+            key: decode(user, &keys)?.public_key,
+            changes: match changes.value {
+                Some(stored) => decode_changes(user, &stored)?,
+                None => Vec::new(),
+            },
+        }))
+    })
+    .await
+}
+
+/// The changes of `user`'s key pair since they enrolled, oldest first.
+pub async fn key_changes(client: &Client, user: &str) -> Result<Vec<KeyChange>, FsError> {
+    match client.read_one(&changes_key(user)).await?.value {
+        Some(stored) => decode_changes(user, &stored),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn encode_changes(changes: &[KeyChange]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for change in changes {
+        for field in [&change.old, &change.new, &change.proof] {
+            raft5fs_wire::put_bytes(&mut out, field);
+        }
+    }
+    out
+}
+
+fn decode_changes(user: &str, stored: &[u8]) -> Result<Vec<KeyChange>, FsError> {
+    let mut r = raft5fs_wire::Reader::new(stored, "key changes");
+    let mut changes = Vec::new();
+    let garbled = || {
+        FsError::new(
+            errno::EIO,
+            format!("the key changes stored for {user:?} are garbled"),
+        )
+    };
+    while !r.is_empty() {
+        let mut field = || r.bytes().map(<[u8]>::to_vec).map_err(|_| garbled());
+        changes.push(KeyChange {
+            old: field()?,
+            new: field()?,
+            proof: field()?,
+        });
+    }
+    Ok(changes)
 }
 
 /// A stored pins record: its version, then the sealed list.
@@ -291,6 +428,9 @@ fn decode(user: &str, bytes: &[u8]) -> Result<AccountKeys, FsError> {
     })
 }
 
+/// The most bytes a public key bundle may take. Today's is about 3.2 KiB.
+const MAX_PUBLIC_KEY: usize = 8 << 10;
+
 /// Refuses keys that an honest client could not make: wrong sizes, or cost
 /// settings that Argon2 rejects. This cannot check what the keys open.
 fn validate(keys: &AccountKeys) -> Result<(), FsError> {
@@ -309,8 +449,8 @@ fn validate(keys: &AccountKeys) -> Result<(), FsError> {
     if keys.verifier.len() != 32 {
         return bad("the verifier is the wrong length");
     }
-    if keys.public_key.len() != PUBLIC_KEY_LEN {
-        return bad("the public key is the wrong length");
+    if keys.public_key.len() > MAX_PUBLIC_KEY || PublicKey::from_bytes(&keys.public_key).is_err() {
+        return bad("the public key is malformed");
     }
     if keys.wrapped_private_key.is_empty() || keys.wrapped_private_key.len() > 1024 {
         return bad("the wrapped private key is the wrong length");
@@ -427,6 +567,7 @@ pub async fn create_link(
         ));
     }
     validate(keys)?;
+    check_suite(client, &keys.public_key).await?;
     if note.len() > MAX_LINK_NOTE {
         return Err(FsError::new(errno::EINVAL, "the link's note is too long"));
     }
@@ -875,6 +1016,7 @@ pub async fn enrol(
         ));
     }
     validate(keys)?;
+    check_suite(client, &keys.public_key).await?;
     let hash = enrolment_code_hash(code);
     let encoded = encode(keys);
     run_txn(client, |txn| {
@@ -905,6 +1047,7 @@ pub async fn enrol(
             // Introductions of the old key, and to it, no longer hold.
             crate::introductions::forget_user(&txn, user).await?;
             txn.write(&pins_key(user), None).await?;
+            txn.write(&changes_key(user), None).await?;
             txn.write(&code_key(user), None).await?;
             txn.write(
                 &proof_key(user),
@@ -936,20 +1079,50 @@ async fn granted_in(txn: &Transaction, user: &str) -> Result<Vec<u64>, KvError> 
     Ok(granted)
 }
 
+/// What moves an account to a new key pair, with a password change.
+pub struct KeyUpgrade<'a> {
+    /// The proof that the old key pair made the new one (raft5fs-crypto's
+    /// `pq::check_key_change`).
+    pub proof: &'a [u8],
+    /// The account's trusted keys, sealed for the new key pair, to replace
+    /// the list at `pins_version` (see `put_pins`).
+    pub resealed_pins: &'a [u8],
+    pub pins_version: u64,
+}
+
 /// Replaces the parts of `user`'s account that come from the password, if
-/// `old_auth` is correct. The key pair must stay the same, so that what was
-/// granted to it still opens.
+/// `old_auth` is correct.
+///
+/// - Without `upgrade`, the key pair must stay the same, so that what was
+///   granted to it still opens.
+/// - With it, `keys` can hold a new key pair that the old one proved. The
+///   change is kept for others to follow (`key_changes`), and the trusted
+///   keys sealed for the new pair go in, all in one transaction. So an
+///   account never has a key pair that can't open its own trusted keys.
 pub async fn change_password(
     client: &Client,
     user: &str,
     old_auth: &[u8],
     keys: &AccountKeys,
+    upgrade: Option<KeyUpgrade<'_>>,
 ) -> Result<(), FsError> {
     refuse_link(user)?;
     validate(keys)?;
+    check_suite(client, &keys.public_key).await?;
+    if let Some(upgrade) = &upgrade {
+        if upgrade.proof.len() > MAX_KEY_CHANGE_PROOF {
+            return Err(FsError::new(
+                errno::EINVAL,
+                "a key change proof is too large",
+            ));
+        }
+        if upgrade.resealed_pins.len() > MAX_PINS_BYTES {
+            return Err(FsError::new(errno::EINVAL, "too many trusted keys"));
+        }
+    }
     let encoded = encode(keys);
     run_txn(client, |txn| {
-        let encoded = &encoded;
+        let (encoded, upgrade) = (&encoded, &upgrade);
         async move {
             let current = match txn.read_one(&keys_key(user)).await?.value {
                 Some(bytes) => match decode(user, &bytes) {
@@ -964,11 +1137,35 @@ pub async fn change_password(
                 );
             };
             if current.public_key != keys.public_key {
-                return Err(FsError::new(
-                    errno::EINVAL,
-                    "a password change can't replace the key pair",
-                )
-                .into());
+                let Some(upgrade) = upgrade else {
+                    return Err(FsError::new(
+                        errno::EINVAL,
+                        "a password change can't replace the key pair",
+                    )
+                    .into());
+                };
+                let refused = |why: &str| -> TxnError {
+                    FsError::new(errno::EPERM, format!("the key change doesn't check: {why}"))
+                        .into()
+                };
+                let old = PublicKey::from_bytes(&current.public_key)
+                    .map_err(|_| refused("the stored key is malformed"))?;
+                let new = PublicKey::from_bytes(&keys.public_key)
+                    .map_err(|_| refused("the new key is malformed"))?;
+                check_key_change(user, &old, &new, upgrade.proof)
+                    .map_err(|e| refused(&e.to_string()))?;
+                let mut changes = match txn.read_one(&changes_key(user)).await?.value {
+                    Some(stored) => decode_changes(user, &stored)?,
+                    None => Vec::new(),
+                };
+                changes.push(KeyChange {
+                    old: current.public_key.clone(),
+                    new: keys.public_key.clone(),
+                    proof: upgrade.proof.to_vec(),
+                });
+                txn.write(&changes_key(user), Some(&encode_changes(&changes)))
+                    .await?;
+                write_pins(&txn, user, upgrade.pins_version, upgrade.resealed_pins).await?;
             }
             txn.write(&keys_key(user), Some(encoded)).await?;
             txn.commit().await?;
@@ -996,6 +1193,7 @@ pub async fn remove(client: &Client, user: &str) -> Result<bool, FsError> {
         txn.write(&pins_key(user), None).await?;
         txn.write(&usage_key(user), None).await?;
         txn.write(&proof_key(user), None).await?;
+        txn.write(&changes_key(user), None).await?;
         crate::introductions::forget_user(&txn, user).await?;
         for ino in granted {
             crate::grants::remove_grant_unlisted(&txn, user, ino).await?;
@@ -1062,9 +1260,44 @@ mod tests {
             salt: vec![1; SALT_LEN],
             kdf_params: KdfParams::TESTING.encode().to_vec(),
             verifier: vec![2; 32],
-            public_key: vec![3; PUBLIC_KEY_LEN],
+            public_key: vec![3; 32],
             wrapped_private_key: vec![4; 72],
         }
+    }
+
+    #[test]
+    fn key_changes_round_trip_and_garbage_is_eio() {
+        let changes = vec![
+            KeyChange {
+                old: vec![1; 32],
+                new: vec![2; 3000],
+                proof: vec![3; 64],
+            },
+            KeyChange {
+                old: vec![2; 3000],
+                new: vec![4; 3000],
+                proof: vec![5; 7856],
+            },
+        ];
+        let bytes = encode_changes(&changes);
+        assert_eq!(decode_changes("u", &bytes).unwrap(), changes);
+        assert!(decode_changes("u", &[]).unwrap().is_empty());
+        assert_eq!(
+            decode_changes("u", &bytes[..bytes.len() - 1])
+                .unwrap_err()
+                .errno,
+            errno::EIO
+        );
+    }
+
+    #[test]
+    fn a_public_key_must_be_a_key_bundle() {
+        let mut k = keys();
+        assert!(validate(&k).is_ok(), "a legacy key");
+        k.public_key = vec![3; 31];
+        assert!(validate(&k).is_err());
+        k.public_key = vec![1; 40];
+        assert!(validate(&k).is_err(), "not a valid bundle");
     }
 
     #[test]

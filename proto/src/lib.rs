@@ -17,7 +17,7 @@ mod wire;
 /// clients to agree, so that a client can refuse a server older than it
 /// needs with a clear message. Servers and the web app are released apart,
 /// so they can drift.
-pub const PROTOCOL: u32 = 14;
+pub const PROTOCOL: u32 = 15;
 
 /// The protocol version that first has each feature. A client checks the
 /// servers' version before it uses one, so older servers give a clear
@@ -47,6 +47,8 @@ pub mod since {
     pub const DIR_ATTRS: u32 = 13;
     /// Shares, revokes and public links in the activity log.
     pub const SHARE_ACTIVITY: u32 = 14;
+    /// Post-quantum key bundles, and key changes.
+    pub const POST_QUANTUM: u32 = 15;
 }
 
 /// Generated wire types and the tonic client and server.
