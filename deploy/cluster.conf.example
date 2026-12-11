@@ -99,3 +99,8 @@ LETSENCRYPT_EMAIL=
 # How long the certificates that certs.sh issues are valid, in days. The CAs
 # are valid for ten years.
 CERT_DAYS=397
+# The key type of the CAs that certs.sh makes: ml-dsa-65 (post-quantum;
+# needs OpenSSL 3.5 or later here) or ec (ECDSA P-256). A certificate gets
+# its CA's type. Changing it doesn't change an existing CA: see
+# docs/admin/changing-algorithms.md.
+CERT_KEY=ml-dsa-65

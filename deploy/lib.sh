@@ -141,6 +141,12 @@ node_field() {
     awk -v f="$2" '{print $f}' <<<"$line"
 }
 
+# The WireGuard preshared key file of nodes $1 and $2, under secrets/. The
+# same for either order.
+psk_file() {
+    if [[ $1 < $2 ]]; then echo "wg/$1+$2.psk.key"; else echo "wg/$2+$1.psk.key"; fi
+}
+
 # The store's client API addresses, used as the filesystem servers' seeds.
 store_seeds() {
     nodes | awk '{printf "%shttps://%s:27051", (NR > 1 ? " " : ""), $3}'

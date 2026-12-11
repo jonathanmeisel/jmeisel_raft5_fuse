@@ -43,6 +43,7 @@ servers (GitHub Pages).
 |---|---|
 | Create a cluster | [Cluster deployment](cluster-setup.md) |
 | Keep and change secrets; use the recovery key | [Cluster secrets](secrets.md) |
+| Move to post-quantum algorithms; replace keys that may have leaked | [Changing algorithms](changing-algorithms.md) |
 | Check health, reboot, change settings, add a node, renew certificates | [Day-to-day operations](operations.md) |
 | Add, change and remove users; quotas; first admin | [Users and capabilities](users.md) |
 | Take and remove snapshots; hourly and daily snapshots | [Snapshots](snapshots.md) |

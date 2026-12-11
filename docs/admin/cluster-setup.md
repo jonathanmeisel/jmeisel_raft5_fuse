@@ -38,7 +38,8 @@ export RAFT5FS_CLUSTER=~/projects/raft5fs-clusters/prod
 eval "$(./unlock)"        # only for scripts that read secrets; asks for the deploy passphrase
 ```
 
-Your machine needs `openssl`, `wg` (`wireguard-tools`), `age`, `sops`,
+Your machine needs `openssl` (3.5 or later, for ML-DSA certificates),
+`wg` (`wireguard-tools`), `age` (1.3 or later), `sops`,
 `ssh`, Rust with the `x86_64-unknown-linux-musl` target and `musl-gcc`,
 and a checkout of the raft5 store's repository (`RAFT5_REPO` in
 `cluster.conf`).
@@ -47,7 +48,7 @@ and a checkout of the raft5 store's repository (`RAFT5_REPO` in
 
 | Script | What it does | Needs `unlock` |
 |---|---|---|
-| `certs.sh` | Makes every secret the cluster needs: two CAs, certificates, WireGuard keys, shared secrets, passwords. Makes only what is missing; `renew` reissues every certificate. | yes; `--ca` to sign |
+| `certs.sh` | Makes every secret the cluster needs: two CAs, certificates, WireGuard keys and preshared keys, shared secrets, passwords. Makes only what is missing; `renew` reissues every certificate. `rotate-wg`, `rotate-secrets` and `new-ca` replace keys ([Changing algorithms](changing-algorithms.md)). | yes; `--ca` to sign |
 | `build.sh` | Builds the server binaries, statically linked, into `out/bin`: `raft5fs-server` from this repository, `raft5-server` and `raft` from `RAFT5_REPO`. | no |
 | `install.sh` | Installs or upgrades nodes over SSH, one at a time, waiting for each to serve before the next. Changes only files that differ, restarts only their services. `--dry-run` says what would change. | yes |
 | `render.sh` | Builds each node's bundle into a directory; `install.sh` runs it in memory. Use it alone only to inspect a bundle: `./render.sh --out DIR [<node>...]`. The bundle holds secrets in plaintext, so remove `DIR` after. | yes |
@@ -92,6 +93,7 @@ Copy `deploy/cluster.conf.example` into the cluster repo as
 | `WEB_PORT` | `27061` | The web port. |
 | `LETSENCRYPT_EMAIL` | empty | Where Let's Encrypt sends notices. |
 | `CERT_DAYS` | `397` | How long issued certificates last. CAs last ten years. |
+| `CERT_KEY` | `ml-dsa-65` | The key type of new CAs: `ml-dsa-65` (needs OpenSSL 3.5 or later), or `ec` (ECDSA P-256). A certificate gets its CA's type. See [Changing algorithms](changing-algorithms.md). |
 
 Credentials never go in `cluster.conf`; they go in `secrets/`.
 
@@ -127,14 +129,15 @@ DigitalOcean: Networking → Firewalls, applied to the VMs:
 
 ```sh
 mkdir -p -m 700 ~/.config/raft5fs/age
-age-keygen | age -p >~/.config/raft5fs/age/deploy.age   # the deploy passphrase
-age-keygen | age -p >/media/usb/ca.age                 # a different passphrase
-age-keygen -o /dev/shm/recovery.txt                    # copy the AGE-SECRET-KEY line into
-shred -u /dev/shm/recovery.txt                         #   your password manager first
+age-keygen -pq | age -p >~/.config/raft5fs/age/deploy.age   # the deploy passphrase
+age-keygen -pq | age -p >/media/usb/ca.age                 # a different passphrase
+age-keygen -pq -o /dev/shm/recovery.txt                    # copy the AGE-SECRET-KEY line into
+shred -u /dev/shm/recovery.txt                             #   your password manager first
 ```
 
-The public keys (`age1...`): `age-keygen` prints the recovery one; for
-the others, `age -d <file> | age-keygen -y`.
+`-pq` makes post-quantum identities (age 1.3 or later). Their public keys
+(`age1pq1...`, about 2,000 characters): `age-keygen` prints the recovery
+one; for the others, `age -d <file> | age-keygen -y`.
 
 **4. Make the cluster repo:**
 
