@@ -211,11 +211,13 @@ mod tests {
                     user: "bob".into(),
                     public_key: Vec::new(),
                     writable: false,
+                    ..Grantee::default()
                 },
                 Grantee {
                     user: format!("{LINK_PREFIX}x1"),
                     public_key: Vec::new(),
                     writable: false,
+                    ..Grantee::default()
                 },
             ]),
         }

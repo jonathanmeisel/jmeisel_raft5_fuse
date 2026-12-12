@@ -215,6 +215,7 @@ pub fn people(connect: &ConnectArgs) -> Outcome {
     if people.is_empty() {
         println!("you trust nobody's key yet (raft5fs trust, or an invitation)");
     }
+    let mut to_check = Vec::new();
     for (user, _) in people {
         let (how, introducer) = match vault.pin_details(&user) {
             Some(d) => (
@@ -232,6 +233,19 @@ pub fn people(connect: &ConnectArgs) -> Outcome {
         };
         let mark = if introducer { "\tintroducer" } else { "" };
         println!("{user}\t{how}{mark}");
+        if vault
+            .pin_details(&user)
+            .is_some_and(|d| d.source == PinSource::Vouched)
+        {
+            to_check.push(user);
+        }
+    }
+    if !to_check.is_empty() {
+        println!(
+            "\nto check in person or on a call: {}. Compare safety codes \
+             (raft5fs whoami on their side), then raft5fs trust <user> <code>.",
+            to_check.join(", ")
+        );
     }
     Ok(0)
 }

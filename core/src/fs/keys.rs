@@ -35,6 +35,29 @@ impl FsCore {
         Ok((list, covered))
     }
 
+    /// Gives public link `user` a new key pair, `keys`, made from the
+    /// link's secret, with `proof` from its old key pair. Only someone who
+    /// can write the link's folder may: they hold the secret already, in the
+    /// folder's sealed grantee list. The link's holders can't, because they
+    /// share one secret. The link's address stays the same.
+    pub async fn rekey_link(
+        &self,
+        caller: &Caller,
+        user: &str,
+        keys: &raft5fs_proto::types::AccountKeys,
+        proof: &[u8],
+    ) -> Result<(), FsError> {
+        crate::accounts::check_link_keys(&self.client, user, keys, proof).await?;
+        run_txn(&self.client, |txn| async move {
+            let folder = crate::accounts::link_folder_in(&txn, user).await?;
+            self.guard(&txn, caller, folder, true).await?;
+            crate::accounts::replace_link_keys_in(&txn, user, keys, proof).await?;
+            txn.commit().await?;
+            Ok(())
+        })
+        .await
+    }
+
     /// `user`'s public key, for sealing grants to them. Returns `ENOENT`
     /// for an account that has not enrolled.
     ///
@@ -93,6 +116,8 @@ impl FsCore {
     ///   anyone else, also `EAGAIN`: the client read the grants before one
     ///   that its starting list already had, so its list leaves it out, and
     ///   the seq check can't tell. Empty (an older client) skips this.
+    /// - An empty label keeps the label of the grant it replaces, to seal
+    ///   a grant again (protocol 15). A new grant needs one (`EINVAL`).
     /// - The activity log notes a new grant, or a change of access.
     pub async fn grant(
         &self,
@@ -167,6 +192,22 @@ impl FsCore {
                     }
                 }
             }
+            // An empty label keeps the grant's label: whoever seals a grant
+            // again can't read it, and the grantee may have set their own.
+            let kept;
+            let grant = match &had {
+                Some(had) if grant.sealed_label.is_empty() => {
+                    kept = Grant {
+                        sealed_label: had.sealed_label.clone(),
+                        ..grant.clone()
+                    };
+                    &kept
+                }
+                None if grant.sealed_label.is_empty() => {
+                    return Err(FsError::new(errno::EINVAL, "a new grant needs a label").into());
+                }
+                _ => grant,
+            };
             grants::put_grant(&txn, grantee, grant).await?;
             txn.write(&grantees_key(ino), Some(sealed_grantees)).await?;
             txn.commit().await?;

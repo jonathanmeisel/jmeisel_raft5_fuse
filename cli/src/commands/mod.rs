@@ -14,6 +14,7 @@ mod profile;
 mod prune;
 mod search;
 mod share;
+mod upgrade;
 mod volume;
 #[cfg(feature = "webdav")]
 mod webdav;
@@ -165,6 +166,14 @@ pub enum Command {
     /// Show a file's or folder's key versions, whether it waits to be
     /// re-sealed, and who it is shared with. Shows no key itself.
     Keys(keys::KeysArgs),
+    /// Seal the grants you made, and the names of the shares you have,
+    /// again: post-quantum, to everyone whose keys are.
+    ResealGrants,
+    /// Give directories new post-quantum keys, and seal everything in them
+    /// again.
+    Rotate(upgrade::RotateArgs),
+    /// Show or raise the lowest suite this account makes or opens.
+    Suite(upgrade::SuiteArgs),
     /// Index volumes for search now, or show how far indexing got.
     Index(search::IndexArgs),
     /// Search the volumes you can read that have an index.
@@ -202,6 +211,9 @@ pub fn run(cli: Cli) -> i32 {
         Command::Pending => share::pending(&cli.connect),
         Command::Prune(args) => prune::run(&cli.connect, args),
         Command::Keys(args) => keys::run(&cli.connect, args),
+        Command::ResealGrants => upgrade::reseal_grants(&cli.connect),
+        Command::Rotate(args) => upgrade::rotate(&cli.connect, args),
+        Command::Suite(args) => upgrade::suite(&cli.connect, args),
         Command::Index(args) => search::index(&cli.connect, args),
         Command::Search(args) => search::search(&cli.connect, args),
         Command::Profile(command) => profile::run(command),

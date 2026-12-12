@@ -41,6 +41,7 @@ mod tests {
             user: user.into(),
             public_key: Vec::new(),
             writable: false,
+            ..Grantee::default()
         }
     }
 

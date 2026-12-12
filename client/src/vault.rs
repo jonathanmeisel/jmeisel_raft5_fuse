@@ -79,8 +79,10 @@ mod rollback;
 mod roots;
 mod sharing;
 mod trust;
+mod upgrade;
 pub use activity::{ActivityLine, ActivityLines, Change};
 pub use prune::{GrantRoot, PruneStats};
+pub use upgrade::{LegacyLeft, ResealStats, RotationStart};
 
 use crate::remote::Remote;
 use crate::store::{MemoryStore, Store};

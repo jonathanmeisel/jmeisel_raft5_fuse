@@ -1144,27 +1144,14 @@ pub async fn change_password(
                     )
                     .into());
                 };
-                let refused = |why: &str| -> TxnError {
-                    FsError::new(errno::EPERM, format!("the key change doesn't check: {why}"))
-                        .into()
-                };
-                let old = PublicKey::from_bytes(&current.public_key)
-                    .map_err(|_| refused("the stored key is malformed"))?;
-                let new = PublicKey::from_bytes(&keys.public_key)
-                    .map_err(|_| refused("the new key is malformed"))?;
-                check_key_change(user, &old, &new, upgrade.proof)
-                    .map_err(|e| refused(&e.to_string()))?;
-                let mut changes = match txn.read_one(&changes_key(user)).await?.value {
-                    Some(stored) => decode_changes(user, &stored)?,
-                    None => Vec::new(),
-                };
-                changes.push(KeyChange {
-                    old: current.public_key.clone(),
-                    new: keys.public_key.clone(),
-                    proof: upgrade.proof.to_vec(),
-                });
-                txn.write(&changes_key(user), Some(&encode_changes(&changes)))
-                    .await?;
+                record_key_change(
+                    &txn,
+                    user,
+                    &current.public_key,
+                    &keys.public_key,
+                    upgrade.proof,
+                )
+                .await?;
                 write_pins(&txn, user, upgrade.pins_version, upgrade.resealed_pins).await?;
             }
             txn.write(&keys_key(user), Some(encoded)).await?;
@@ -1173,6 +1160,92 @@ pub async fn change_password(
         }
     })
     .await
+}
+
+/// Checks that `proof` moves `user` from key `old` to key `new` (both
+/// encoded), and adds the change to the changes the servers keep for
+/// `user`, so others can follow it. `EPERM` if the proof doesn't check.
+async fn record_key_change(
+    txn: &Transaction,
+    user: &str,
+    old: &[u8],
+    new: &[u8],
+    proof: &[u8],
+) -> Result<(), TxnError> {
+    let refused = |why: &str| -> TxnError {
+        FsError::new(errno::EPERM, format!("the key change doesn't check: {why}")).into()
+    };
+    let old_key = PublicKey::from_bytes(old).map_err(|_| refused("the stored key is malformed"))?;
+    let new_key = PublicKey::from_bytes(new).map_err(|_| refused("the new key is malformed"))?;
+    check_key_change(user, &old_key, &new_key, proof).map_err(|e| refused(&e.to_string()))?;
+    let mut changes = match txn.read_one(&changes_key(user)).await?.value {
+        Some(stored) => decode_changes(user, &stored)?,
+        None => Vec::new(),
+    };
+    changes.push(KeyChange {
+        old: old.to_vec(),
+        new: new.to_vec(),
+        proof: proof.to_vec(),
+    });
+    txn.write(&changes_key(user), Some(&encode_changes(&changes)))
+        .await?;
+    Ok(())
+}
+
+/// Checks what a new key pair for public link `user` must be, before a
+/// transaction: a link's name, keys that `validate` accepts, a suite the
+/// cluster allows, and a proof of sane size.
+pub(crate) async fn check_link_keys(
+    client: &Client,
+    user: &str,
+    keys: &AccountKeys,
+    proof: &[u8],
+) -> Result<(), FsError> {
+    if !user.starts_with(LINK_PREFIX) {
+        return Err(FsError::new(
+            errno::EINVAL,
+            format!("only a public link's keys can be replaced this way, and {user} isn't one"),
+        ));
+    }
+    validate(keys)?;
+    check_suite(client, &keys.public_key).await?;
+    if proof.len() > MAX_KEY_CHANGE_PROOF {
+        return Err(FsError::new(
+            errno::EINVAL,
+            "a key change proof is too large",
+        ));
+    }
+    Ok(())
+}
+
+/// The folder that public link `user` reads. `ENOENT` if there is no such
+/// link.
+pub(crate) async fn link_folder_in(txn: &Transaction, user: &str) -> Result<u64, TxnError> {
+    match info_in(txn, user).await? {
+        Some(info) if info.kind == AccountKind::Link => Ok(info.folder),
+        _ => Err(FsError::new(errno::ENOENT, format!("there is no public link {user}")).into()),
+    }
+}
+
+/// Gives public link `user` the key pair in `keys`, in `txn`. The caller
+/// checked that whoever asks can write the link's folder. A new key must
+/// come with a `proof` from the old one, which the servers keep for others
+/// to follow. The same keys again change nothing, so a resend is safe.
+pub(crate) async fn replace_link_keys_in(
+    txn: &Transaction,
+    user: &str,
+    keys: &AccountKeys,
+    proof: &[u8],
+) -> Result<(), TxnError> {
+    let Some(bytes) = txn.read_one(&keys_key(user)).await?.value else {
+        return Err(FsError::new(errno::ENOENT, format!("{user} has no keys")).into());
+    };
+    let current = decode(user, &bytes)?;
+    if current.public_key != keys.public_key {
+        record_key_change(txn, user, &current.public_key, &keys.public_key, proof).await?;
+    }
+    txn.write(&keys_key(user), Some(&encode(keys))).await?;
+    Ok(())
 }
 
 /// Removes `user`: their keys, any code issued to them, their record, and

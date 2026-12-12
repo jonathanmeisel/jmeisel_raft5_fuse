@@ -1198,6 +1198,8 @@ result_response! {
                         username: g.user,
                         public_key: g.public_key,
                         writable: g.writable,
+                        sender: g.sender,
+                        suite: g.suite.into(),
                     })
                     .collect(),
                 sealed_grantees: n.sealed_grantees,
@@ -1218,6 +1220,8 @@ result_response! {
                     user: g.username,
                     public_key: g.public_key,
                     writable: g.writable,
+                    sender: g.sender,
+                    suite: u8::try_from(g.suite).unwrap_or(u8::MAX),
                 })
                 .collect(),
             sealed_grantees: n.sealed_grantees,

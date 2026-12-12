@@ -6,18 +6,20 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 
 use raft5fs_client::remote::Remote;
-use raft5fs_client::vault::{ShareTrust, Vault};
+use raft5fs_client::vault::{RotationStart, ShareTrust, Vault};
 use raft5fs_core::accounts::{self, KeyUpgrade};
 use raft5fs_crypto::identity::{
-    ChangeProof, Identity, PublicKey, SUITE_HYBRID, check_key_change, fingerprint_words,
-    sealed_suite,
+    ChangeProof, Identity, PublicKey, SUITE_HYBRID, SUITE_LEGACY, check_key_change,
+    fingerprint_words, sealed_suite,
 };
+use raft5fs_crypto::node::NodeKeys;
 use raft5fs_crypto::password::KdfParams;
 use raft5fs_crypto::pins::PinSource;
 use raft5fs_proto::errno as codes;
-use raft5fs_proto::types::FsError;
+use raft5fs_proto::types::{Caps, FsError};
 use raft5fs_testkit::{
-    Backend, TEST_CHUNK_SIZE, TESTER, connect, credentials, errno, fs_tls, vault,
+    Backend, TEST_CHUNK_SIZE, TESTER, connect, credentials, credentials_with, errno, fs_tls,
+    password, vault,
 };
 
 #[test]
@@ -252,4 +254,270 @@ fn the_lowest_suite_refuses_legacy_keys_and_grants() {
     let frank_now = key_of(&vault(&backend, "frank"));
     assert!(!frank_now.is_legacy());
     assert!(backend.enrol("hana").can_receive_hybrid());
+}
+
+/// `ino`'s key record as the servers have it: its version and its oldest
+/// kept version.
+fn versions(vault: &Vault, rt: &tokio::runtime::Runtime, ino: u64) -> (u32, u32) {
+    let path = rt.block_on(vault.remote().key_path(ino)).unwrap();
+    let record = NodeKeys::decode(&path.nodes.last().unwrap().1).unwrap();
+    (record.version, record.base())
+}
+
+/// Each grant of each node at or below `top`: its user and its suite.
+fn grant_suites(vault: &Vault, rt: &tokio::runtime::Runtime, top: u64) -> Vec<(String, u8)> {
+    let under = rt.block_on(vault.remote().grants_under(top)).unwrap();
+    let mut out: Vec<(String, u8)> = under
+        .into_iter()
+        .flat_map(|n| n.grantees)
+        .map(|g| (g.user, g.suite))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn old_shares_move_to_post_quantum_keys_and_the_floor_goes_up() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let rt = &backend.runtime;
+    let olive_old_key = enrol_legacy(&backend, "olive").unwrap();
+    let pat_old_key = enrol_legacy(&backend, "pat").unwrap();
+    rt.block_on(accounts::set_caps(
+        &backend.client,
+        "olive",
+        Caps::LINKS,
+        Caps::NONE,
+    ))
+    .unwrap();
+
+    // Before the update: olive shares a volume with pat and through a
+    // public link, all sealed in the legacy suite.
+    let olive_before = legacy_vault(&backend, "olive");
+    let pat_before = legacy_vault(&backend, "pat");
+    rt.block_on(olive_before.trust("pat", &fingerprint_words(&pat_old_key)))
+        .unwrap();
+    rt.block_on(pat_before.trust("olive", &fingerprint_words(&olive_old_key)))
+        .unwrap();
+    let docs = rt
+        .block_on(olive_before.create_volume(OsStr::new("docs"), 0o755))
+        .unwrap()
+        .ino;
+    let inner = rt
+        .block_on(olive_before.mkdir(docs, OsStr::new("inner"), 0o755))
+        .unwrap()
+        .ino;
+    let file = rt
+        .block_on(olive_before.create(inner, OsStr::new("f"), 0o644))
+        .unwrap()
+        .ino;
+    rt.block_on(olive_before.write(file, 0, b"sealed the old way"))
+        .unwrap();
+    rt.block_on(olive_before.grant(docs, "pat", true, OsStr::new("from olive")))
+        .unwrap();
+    let (link, secret) = rt
+        .block_on(olive_before.create_link(docs, "/docs", OsStr::new("Docs"), None))
+        .unwrap();
+    let link_key = rt.block_on(olive_before.served_key(&link)).unwrap();
+    assert!(link_key.is_legacy());
+    assert!(
+        grant_suites(&olive_before, rt, docs)
+            .iter()
+            .all(|(_, suite)| *suite == SUITE_LEGACY)
+    );
+    let before = [docs, inner, file].map(|ino| versions(&olive_before, rt, ino).0);
+
+    // Both log in with this client, so their keys move.
+    let olive = vault(&backend, "olive");
+    let pat = vault(&backend, "pat");
+    rt.block_on(olive.sync_pins()).unwrap();
+    rt.block_on(pat.sync_pins()).unwrap();
+    assert!(!key_of(&pat).is_legacy());
+
+    // Pat's grant and the label he sees can't go post-quantum yet: a
+    // raised floor would lose his share.
+    let left = rt.block_on(pat.legacy_left()).unwrap();
+    assert_eq!(
+        left.grants,
+        [("from olive".to_string(), "olive".to_string())]
+    );
+    assert!(left.blocks());
+
+    // Olive seals her grants again: pat's and her own. The link's waits
+    // for the rotation, and nobody is waiting.
+    let stats = rt.block_on(olive.reseal_grants()).unwrap();
+    assert_eq!(stats.grants, 2, "{stats:?}");
+    assert!(
+        stats.waiting.is_empty() && stats.failed.is_empty(),
+        "{stats:?}"
+    );
+    let suites = grant_suites(&olive, rt, docs);
+    assert!(
+        suites.contains(&("pat".to_string(), SUITE_HYBRID)),
+        "{suites:?}"
+    );
+    assert!(suites.contains(&(link.clone(), SUITE_LEGACY)), "{suites:?}");
+    // Pat seals his label again as his own; it stays the same.
+    let stats = rt.block_on(pat.reseal_grants()).unwrap();
+    assert_eq!((stats.grants, stats.labels), (0, 1), "{stats:?}");
+    let left = rt.block_on(pat.legacy_left()).unwrap();
+    assert!(!left.blocks() && left.labels.is_empty(), "{left:?}");
+    let pat_fresh = vault(&backend, "pat");
+    let roots = rt.block_on(pat_fresh.root_entries()).unwrap();
+    assert_eq!(roots, [(OsStr::new("from olive").to_owned(), docs)]);
+    assert_eq!(
+        rt.block_on(pat_fresh.read(file, 0, 100)).unwrap(),
+        b"sealed the old way"
+    );
+
+    // Olive rotates the volume: the link moves to post-quantum keys, and
+    // after the prune every node has a key that was never sealed the old
+    // way, with no older versions kept.
+    assert_eq!(
+        rt.block_on(olive.start_rotation(docs)).unwrap(),
+        RotationStart {
+            rotated: true,
+            links: 1,
+            ..RotationStart::default()
+        }
+    );
+    let stats = rt.block_on(olive.prune_tree(docs, false));
+    assert!(stats.skipped.is_empty(), "{:?}", stats.skipped);
+    for (ino, old) in [docs, inner, file].into_iter().zip(before) {
+        let (version, base) = versions(&olive, rt, ino);
+        assert!(
+            version > old && version == base,
+            "inode {ino}: {version} {base}"
+        );
+    }
+    assert!(
+        grant_suites(&olive, rt, docs)
+            .iter()
+            .all(|(_, suite)| *suite == SUITE_HYBRID)
+    );
+    let link_now = rt.block_on(olive.served_key(&link)).unwrap();
+    assert!(!link_now.is_legacy());
+    assert_eq!(link_now.x25519(), link_key.x25519());
+
+    // The link's address still works, and everyone still reads the file.
+    let visitor = rt
+        .block_on(Remote::connect(
+            &backend.addresses(),
+            credentials_with(&link, &secret),
+            Some(fs_tls()),
+        ))
+        .unwrap();
+    let visitor = Vault::new(Arc::new(visitor)).unwrap();
+    assert!(!visitor.remote().identity().unwrap().is_legacy());
+    assert_eq!(
+        rt.block_on(visitor.read(file, 0, 100)).unwrap(),
+        b"sealed the old way"
+    );
+    for user in ["olive", "pat"] {
+        let fresh = vault(&backend, user);
+        assert_eq!(
+            rt.block_on(fresh.read(file, 0, 100)).unwrap(),
+            b"sealed the old way"
+        );
+    }
+    // Another writer sees the link's new key through its proof.
+    assert_eq!(rt.block_on(pat.grantees(docs)).unwrap().len(), 3);
+
+    // Running it again on this device rotates nothing.
+    assert_eq!(
+        rt.block_on(olive.start_rotation(docs)).unwrap(),
+        RotationStart {
+            rotated: false,
+            links: 0,
+            ..RotationStart::default()
+        }
+    );
+    assert_eq!(versions(&olive, rt, docs).0, versions(&olive, rt, docs).1);
+
+    // Pat raises his floor: his other devices take it from his trusted
+    // keys, and nothing sealed the old way opens for them.
+    rt.block_on(pat.raise_floor()).unwrap();
+    assert_eq!(pat.floor(), SUITE_HYBRID);
+    let pat_other = vault(&backend, "pat");
+    rt.block_on(pat_other.sync_pins()).unwrap();
+    assert_eq!(pat_other.floor(), SUITE_HYBRID);
+    assert_eq!(
+        rt.block_on(pat_other.read(file, 0, 100)).unwrap(),
+        b"sealed the old way"
+    );
+}
+
+#[test]
+fn only_a_writer_of_its_folder_can_rekey_a_link() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let rt = &backend.runtime;
+    backend.enrol("quinn");
+    rt.block_on(accounts::set_caps(
+        &backend.client,
+        TESTER,
+        Caps::LINKS,
+        Caps::NONE,
+    ))
+    .unwrap();
+    let tester_old = legacy_vault(&backend, TESTER);
+    let docs = rt
+        .block_on(tester_old.create_volume(OsStr::new("docs"), 0o755))
+        .unwrap()
+        .ino;
+    let (link, secret) = rt
+        .block_on(tester_old.create_link(docs, "/docs", OsStr::new("Docs"), None))
+        .unwrap();
+    rt.block_on(tester_old.grant(docs, "quinn", false, OsStr::new("docs")))
+        .unwrap();
+    // A reader who learns the secret can't, and nor can the link itself.
+    let quinn = connect(&backend, "quinn");
+    assert_eq!(
+        errno(rt.block_on(quinn.rekey_link(&link, &secret))),
+        codes::EROFS
+    );
+    let visitor = rt
+        .block_on(Remote::connect(
+            &backend.addresses(),
+            credentials_with(&link, &secret),
+            Some(fs_tls()),
+        ))
+        .unwrap();
+    assert_ne!(
+        rt.block_on(visitor.rekey_link(&link, &secret)).map(drop),
+        Ok(())
+    );
+    // Only a link: not a person, even one with a legacy key.
+    enrol_legacy(&backend, "rita").unwrap();
+    assert_eq!(
+        errno(rt.block_on(tester_old.remote().rekey_link("rita", &password("rita")))),
+        codes::EINVAL
+    );
+    // The writer can, and a second time changes nothing.
+    let tester = connect(&backend, TESTER);
+    assert!(rt.block_on(tester.rekey_link(&link, &secret)).unwrap());
+    assert!(!rt.block_on(tester.rekey_link(&link, &secret)).unwrap());
+    assert!(!rt.block_on(tester.public_key(&link)).unwrap().is_legacy());
+    let (_, changes) = rt.block_on(tester.public_key_with_changes(&link)).unwrap();
+    assert_eq!(changes.len(), 1);
+}
+
+#[test]
+fn a_rotation_says_whose_grants_stay_the_old_kind() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let rt = &backend.runtime;
+    let sam = enrol_legacy(&backend, "sam").unwrap();
+    let tester = vault(&backend, TESTER);
+    rt.block_on(tester.trust("sam", &fingerprint_words(&sam)))
+        .unwrap();
+    let docs = rt
+        .block_on(tester.create_volume(OsStr::new("docs"), 0o755))
+        .unwrap()
+        .ino;
+    rt.block_on(tester.grant(docs, "sam", false, OsStr::new("docs")))
+        .unwrap();
+    let start = rt.block_on(tester.start_rotation(docs)).unwrap();
+    assert!(start.rotated);
+    assert_eq!(start.old_kind, ["sam"]);
+    // Sam hasn't logged in with an updated client, so his grant waits.
+    let stats = rt.block_on(tester.reseal_grants()).unwrap();
+    assert_eq!(stats.waiting, ["sam"]);
 }

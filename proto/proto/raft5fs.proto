@@ -265,6 +265,10 @@ service Fs {
   // when its grant is removed (a revoke, by anyone who can write the
   // folder). From `expires` on, it can't log in.
   rpc CreateLinkAccount(CreateLinkAccountRequest) returns (EmptyResponse);
+  // Protocol 15. Gives a public link a new key pair, made from its secret,
+  // with a proof from its old one. Only for whoever can write the link's
+  // folder; the link's address stays the same.
+  rpc RekeyLink(RekeyLinkRequest) returns (EmptyResponse);
   // The public links the caller made.
   rpc ListLinks(NoArgs) returns (LinkListResponse);
 
@@ -566,7 +570,8 @@ message GrantInfo {
   // The key, sealed to the grantee.
   bytes sealed_key = 4;
   // The label that the grant shows as in the grantee's root, sealed to
-  // them.
+  // them. In a GrantRequest (protocol 15), empty keeps the label of the
+  // grant it replaces.
   bytes sealed_label = 5;
 }
 
@@ -783,6 +788,11 @@ message Grantee {
   // The key that the server has. Check it against the key pinned before.
   bytes public_key = 2;
   bool writable = 3;
+  // Protocol 15: who sealed the grant, as its sealed key says (empty if it
+  // doesn't say), and its suite (raft5fs-crypto's `sealed_suite`). Only
+  // to find grants to seal again; the sealed key itself is what counts.
+  string sender = 4;
+  uint32 suite = 5;
 }
 
 message GrantedNode {
@@ -969,6 +979,13 @@ message CreateLinkAccountRequest {
   uint64 expires = 3;
   uint64 folder = 4;
   bytes note = 5;
+}
+
+message RekeyLinkRequest {
+  string username = 1;
+  AccountKeys keys = 2;
+  // From the link's old key pair (raft5fs-crypto's `pq::check_key_change`).
+  bytes key_change_proof = 3;
 }
 
 message LinkInfo {

@@ -45,8 +45,9 @@ use raft5fs_proto::pb::{
     LinkListResponse, ListGrantsRequest, LoginRequest, LoginResponse, LookupResponse, NameRequest,
     NoArgs, PreloginRequest, PreloginResponse, PrepareUploadsRequest, PrepareUploadsResponse,
     PruneKeysRequest, PublicKeyRequest, PublicKeyResponse, ReadChunksRequest, ReadChunksResponse,
-    ReadDirResponse, RenameRequest, ResealChunksRequest, ResealNamesRequest, RotateRequest,
-    Session, SetAttrRequest, SnapshotListResponse, WriteChunksRequest, WriteChunksResponse,
+    ReadDirResponse, RekeyLinkRequest, RenameRequest, ResealChunksRequest, ResealNamesRequest,
+    RotateRequest, Session, SetAttrRequest, SnapshotListResponse, WriteChunksRequest,
+    WriteChunksResponse,
 };
 use raft5fs_proto::pb::{
     ActivityRequest, ActivityResponse, AnswerOfferRequest, AssignOwnerRequest, CheckRoomRequest,
@@ -1095,6 +1096,22 @@ impl Fs for FsService {
             }
         };
         Ok(Response::new(made.into()))
+    }
+
+    async fn rekey_link(
+        &self,
+        r: Request<RekeyLinkRequest>,
+    ) -> Result<Response<EmptyResponse>, Status> {
+        let (caller, r) = self.caller(r).await?;
+        let done = match r.keys {
+            None => Err(FsError::new(errno::EINVAL, "a link needs keys")),
+            Some(keys) => {
+                self.core
+                    .rekey_link(&caller, &r.username, &keys.into(), &r.key_change_proof)
+                    .await
+            }
+        };
+        Ok(Response::new(done.into()))
     }
 
     async fn get_pins(&self, r: Request<NoArgs>) -> Result<Response<PinsResponse>, Status> {

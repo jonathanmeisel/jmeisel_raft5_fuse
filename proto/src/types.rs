@@ -184,11 +184,16 @@ pub struct KeyPath {
 }
 
 /// A user that a node is granted to, as the server knows them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grantee {
     pub user: String,
     pub public_key: Vec<u8>,
     pub writable: bool,
+    /// Who sealed the grant, as its sealed key says: empty if it doesn't
+    /// say, or the server is older than protocol 15.
+    pub sender: String,
+    /// The grant's suite (raft5fs-crypto's `sealed_suite`).
+    pub suite: u8,
 }
 
 /// A node at or below a directory, that is granted to some user: the path

@@ -539,7 +539,7 @@ pub async fn grants_under(client: &Client, top: u64) -> Result<Vec<GrantedNode>,
             keys.push(key);
         }
     }
-    let mut by_ino: BTreeMap<u64, Vec<(String, bool)>> = BTreeMap::new();
+    let mut by_ino: BTreeMap<u64, Vec<(String, Grant)>> = BTreeMap::new();
     for (key, bytes) in keys.iter().zip(client.get_many(&keys).await?) {
         // Removed after the scan saw it: revoked in the meantime.
         let Some(bytes) = bytes else {
@@ -547,8 +547,8 @@ pub async fn grants_under(client: &Client, top: u64) -> Result<Vec<GrantedNode>,
         };
         let ino = u64::from_be_bytes(key[1..9].try_into().unwrap());
         let user = String::from_utf8_lossy(&key[9..]).into_owned();
-        let writable = decode_grant(ino, &bytes)?.writable;
-        by_ino.entry(ino).or_default().push((user, writable));
+        let grant = decode_grant(ino, &bytes)?;
+        by_ino.entry(ino).or_default().push((user, grant));
     }
     let mut under = Vec::new();
     for (ino, grants) in by_ino {
@@ -569,10 +569,14 @@ pub async fn grants_under(client: &Client, top: u64) -> Result<Vec<GrantedNode>,
         let grantees = grants
             .into_iter()
             .zip(accounts.by_ref())
-            .map(|((user, writable), keys)| Grantee {
+            .map(|((user, grant), keys)| Grantee {
                 user,
                 public_key: keys.map(|keys| keys.public_key).unwrap_or_default(),
-                writable,
+                writable: grant.writable,
+                sender: raft5fs_crypto::identity::grant_sender(&grant.sealed_key)
+                    .unwrap_or_default()
+                    .to_string(),
+                suite: raft5fs_crypto::identity::sealed_suite(&grant.sealed_key),
             })
             .collect();
         nodes.push(GrantedNode {

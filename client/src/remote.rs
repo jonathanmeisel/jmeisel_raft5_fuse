@@ -75,8 +75,8 @@ use raft5fs_proto::pb::{
 use raft5fs_proto::pb::{
     ActivityRequest, AnswerOfferRequest, AssignOwnerRequest, CheckRoomRequest, ClaimIndexRequest,
     ClaimPruneRequest, CreateLinkAccountRequest, FolderLimitRequest, GrantLabelRequest,
-    OfferVolumeRequest, PutPinsRequest, SetCapabilitiesRequest, SetQuotaRequest, UsernameRequest,
-    VolumeIndexingRequest,
+    OfferVolumeRequest, PutPinsRequest, RekeyLinkRequest, SetCapabilitiesRequest, SetQuotaRequest,
+    UsernameRequest, VolumeIndexingRequest,
 };
 use raft5fs_proto::pb::{DeleteIntroductionsRequest, PutIntroductionsRequest};
 use raft5fs_proto::types::{
@@ -236,6 +236,9 @@ pub struct Remote {
     /// The snapshot that this client reads at, or empty for the live
     /// filesystem. A client at a snapshot only reads (see `at`).
     snapshot: String,
+    /// Whether new key pairs are legacy ones, as a client from before
+    /// protocol 15 makes them. For tests (`open_without_upgrade`).
+    legacy_keys: bool,
 }
 
 /// A connection to `address`, made when the first request needs it.
@@ -359,15 +362,17 @@ impl Remote {
     }
 
     /// `open` without the move to post-quantum keys, as a client from
-    /// before protocol 15 logs in. For tests of that move.
+    /// before protocol 15 logs in: new key pairs (for public links) are
+    /// legacy ones too. For tests of that move.
     pub async fn open_without_upgrade(
         addresses: &[String],
         credentials: Credentials,
         tls: Option<ClientTlsConfig>,
     ) -> Result<Self, FsError> {
-        let remote = Self::dial(addresses, credentials, tls)
+        let mut remote = Self::dial(addresses, credentials, tls)
             .await
             .map_err(|why| FsError::new(errno::EHOSTUNREACH, why))?;
+        remote.legacy_keys = true;
         remote.login().await?;
         Ok(remote)
     }
@@ -428,6 +433,7 @@ impl Remote {
             objects,
             objects_ok: true,
             snapshot: String::new(),
+            legacy_keys: false,
         };
         let hello = remote
             .call(Retry::ReadOnly, |mut c| async move {
@@ -688,6 +694,7 @@ impl Remote {
             objects: self.objects.clone(),
             objects_ok: self.objects_ok,
             snapshot: name.to_string(),
+            legacy_keys: self.legacy_keys,
         }
     }
 
@@ -1828,7 +1835,7 @@ impl Remote {
     /// A key pair for a new account. It is a legacy one (X25519 alone) on
     /// servers that can't keep post-quantum keys.
     pub fn new_identity(&self) -> Identity {
-        if self.protocol >= since::POST_QUANTUM {
+        if self.protocol >= since::POST_QUANTUM && !self.legacy_keys {
             Identity::generate()
         } else {
             Identity::generate_legacy()
@@ -1864,6 +1871,75 @@ impl Remote {
         .await?
         .into_result()?;
         Ok(identity.public_key().clone())
+    }
+
+    /// Moves public link `user` to post-quantum keys, from its `secret`.
+    /// Returns whether it moved: false if its keys were post-quantum
+    /// already. Needs write access to the link's folder. The link's address
+    /// stays the same.
+    ///
+    /// Steps:
+    ///
+    /// - Log in as the link, without keeping the session, to open its key
+    ///   pair. A link with post-quantum keys already is left as it is.
+    /// - Make the new key pair, which keeps the X25519 key, so grants
+    ///   sealed to the old key still open; prove it with the old one.
+    /// - Wrap it under the key from the secret, and send it.
+    ///
+    /// If the answer is lost, a second call finds the new keys and stops.
+    pub async fn rekey_link(&self, user: &str, secret: &str) -> Result<bool, FsError> {
+        self.needs_protocol(since::POST_QUANTUM, "post-quantum keys for public links")?;
+        let old = self.open_account(user, secret).await?;
+        if !old.is_legacy() {
+            return Ok(false);
+        }
+        let new = old.upgraded();
+        let proof = old
+            .prove_key_change(user, new.public_key())
+            .map_err(|e| FsError::new(errno::EIO, e.to_string()))?;
+        let (keys, _) = account_keys(user, secret, KdfParams::SECRET, &new).await?;
+        let req = RekeyLinkRequest {
+            username: user.to_string(),
+            keys: Some(keys),
+            key_change_proof: proof,
+        };
+        self.call_with(Retry::Idempotent, req, |mut c, req| async move {
+            c.rekey_link(req).await
+        })
+        .await?
+        .into_result()?;
+        Ok(true)
+    }
+
+    /// Logs in as `user` with `password` and opens their key pair, without
+    /// keeping the session: this client stays logged in as its own
+    /// account.
+    async fn open_account(&self, user: &str, password: &str) -> Result<Identity, FsError> {
+        let settings = self
+            .first_answer("a prelogin", |mut c| {
+                let req = PreloginRequest {
+                    username: user.to_string(),
+                };
+                async move { c.prelogin(req).await }
+            })
+            .await?
+            .into_result()?;
+        let params = KdfParams::decode(&settings.params)
+            .map_err(|e| FsError::new(errno::EIO, e.to_string()))?;
+        let keys = derive(password, user, settings.salt, params).await?;
+        let req = LoginRequest {
+            username: user.to_string(),
+            auth: keys.auth.to_vec(),
+        };
+        let session = self
+            .first_answer("a login", |mut c| {
+                let req = req.clone();
+                async move { c.login(req).await }
+            })
+            .await?
+            .into_result()?;
+        Identity::unwrap(&keys.kek, user, &session.wrapped_private_key)
+            .map_err(|e| FsError::new(errno::EIO, format!("{user}'s keys: {e}")))
     }
 
     /// This account's sealed trusted keys and their version (see

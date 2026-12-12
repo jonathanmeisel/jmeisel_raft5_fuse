@@ -370,12 +370,12 @@ fn public_links_read_one_folder_until_any_writer_revokes() {
     assert!(rt.block_on(visitor.root_entries()).is_err());
 
     // An expired link can't log in.
-    let soon = now() + 2;
+    let soon = now() + 4;
     let (link, secret) = rt
         .block_on(tester.create_link(docs, "/docs", OsStr::new("docs"), Some(soon)))
         .unwrap();
     visit(&backend, &link, &secret).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    std::thread::sleep(std::time::Duration::from_secs(5));
     assert!(visit(&backend, &link, &secret).is_err());
     // Deleting its folder ends it as well.
     let (link, _) = rt
