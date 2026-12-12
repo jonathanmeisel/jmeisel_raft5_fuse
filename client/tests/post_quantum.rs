@@ -528,6 +528,61 @@ fn a_rotation_says_whose_grants_stay_the_old_kind() {
     assert_eq!(stats.waiting, ["sam"]);
 }
 
+/// A snapshot keeps grants and labels as they were, so one from before the
+/// move has legacy ones. It stays readable after the floor went up and a
+/// rotation dropped the keys it was sealed under.
+#[test]
+fn a_snapshot_from_before_the_move_stays_readable() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let rt = &backend.runtime;
+    let olive_key = enrol_legacy(&backend, "olive").unwrap();
+    let pat_key = enrol_legacy(&backend, "pat").unwrap();
+    let olive = legacy_vault(&backend, "olive");
+    let pat = legacy_vault(&backend, "pat");
+    rt.block_on(olive.trust("pat", &fingerprint_words(&pat_key)))
+        .unwrap();
+    rt.block_on(pat.trust("olive", &fingerprint_words(&olive_key)))
+        .unwrap();
+    let docs = rt
+        .block_on(olive.create_volume(OsStr::new("docs"), 0o755))
+        .unwrap()
+        .ino;
+    let file = rt
+        .block_on(olive.create(docs, OsStr::new("f"), 0o644))
+        .unwrap()
+        .ino;
+    rt.block_on(olive.write(file, 0, b"then")).unwrap();
+    rt.block_on(olive.grant(docs, "pat", false, OsStr::new("papers")))
+        .unwrap();
+    backend.snapshot("before");
+
+    let olive = vault(&backend, "olive");
+    let pat = vault(&backend, "pat");
+    for v in [&olive, &pat] {
+        rt.block_on(v.sync_pins()).unwrap();
+    }
+    assert!(rt.block_on(olive.start_rotation(docs)).unwrap().rotated);
+    let stats = rt.block_on(olive.prune_tree(docs, false));
+    assert!(stats.skipped.is_empty() && stats.dropped > 0, "{stats:?}");
+    rt.block_on(olive.write(file, 0, b"now!")).unwrap();
+    // A login each, until neither has anything old.
+    rt.block_on(pat.finish_upgrade()).unwrap();
+    assert!(rt.block_on(olive.finish_upgrade()).unwrap());
+    assert!(rt.block_on(pat.finish_upgrade()).unwrap());
+
+    for (who, v, label) in [("olive", &olive, "docs"), ("pat", &pat, "papers")] {
+        assert_eq!(v.floor(), SUITE_HYBRID);
+        let then = v.at_snapshot("before", 1);
+        let roots = rt.block_on(then.grant_roots()).unwrap();
+        let labels: Vec<_> = roots.iter().map(|r| r.label.to_str().unwrap()).collect();
+        assert_eq!(labels, [label], "{who}");
+        let ino = rt.block_on(then.resolve(&format!("{label}/f"))).unwrap();
+        assert_eq!(rt.block_on(then.read(ino, 0, 10)).unwrap(), b"then");
+        assert_eq!(rt.block_on(v.read(file, 0, 10)).unwrap(), b"now!", "{who}");
+    }
+    backend.drop_snapshot("before");
+}
+
 #[test]
 fn an_app_finishes_the_move_once_nothing_old_is_left() {
     let backend = Backend::start(TEST_CHUNK_SIZE, false, true);

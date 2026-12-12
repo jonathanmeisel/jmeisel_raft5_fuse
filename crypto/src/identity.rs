@@ -30,6 +30,7 @@
 //! starts with its sender name's length (a `u32`, so a zero byte); a hybrid
 //! one with `SUITE_HYBRID`. Labels have tags of their own.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crypto_box::aead::{Aead, AeadCore};
@@ -37,7 +38,7 @@ use crypto_box::{ChaChaBox, SecretKey};
 use rand_core::OsRng;
 
 pub use crate::pq::{ChangeProof, PublicKey, SUITE_HYBRID, SUITE_LEGACY, check_key_change};
-use crate::pq::{PqSecret, Recipient, Sender, X25519_LEN};
+use crate::pq::{ML_KEM_CIPHERTEXT_LEN, PqSecret, Recipient, Sender, X25519_LEN};
 use crate::{Error, KEY_LEN, Key, Reader, aad, open, put_bytes, seal};
 
 /// The length of a legacy public key: X25519 alone.
@@ -47,9 +48,13 @@ pub const LEGACY_KEY_LEN: usize = X25519_LEN;
 /// post-quantum keys (`pq`).
 pub struct Identity {
     secret: SecretKey,
-    pq: Option<Box<PqSecret>>,
+    pq: Option<Arc<PqSecret>>,
     public: PublicKey,
-    floor: AtomicU8,
+    /// Shared with the identities that `for_snapshots` makes.
+    floor: Arc<AtomicU8>,
+    /// Whether it opens legacy grants and labels below the floor
+    /// (`for_snapshots`).
+    past: bool,
 }
 
 /// The first byte of a wrapped hybrid identity's plaintext. A legacy one is
@@ -74,7 +79,25 @@ impl Identity {
             secret,
             pq: None,
             public,
-            floor: AtomicU8::new(SUITE_LEGACY),
+            floor: Arc::new(AtomicU8::new(SUITE_LEGACY)),
+            past: false,
+        }
+    }
+
+    /// This identity for reading snapshots: it opens grants and labels of
+    /// any suite, whatever the floor. A snapshot from before the floor went
+    /// up holds legacy ones, and they can't be sealed again.
+    ///
+    /// This gives nothing away. Nothing is ever sealed under a key from a
+    /// snapshot, so a false grant there can only show false contents. In
+    /// everything else, the floor holds.
+    pub fn for_snapshots(&self) -> Self {
+        Self {
+            secret: self.secret.clone(),
+            pq: self.pq.clone(),
+            public: self.public.clone(),
+            floor: Arc::clone(&self.floor),
+            past: true,
         }
     }
 
@@ -87,8 +110,9 @@ impl Identity {
         Self {
             secret: self.secret.clone(),
             public: pq.public(x25519),
-            pq: Some(Box::new(pq)),
-            floor: AtomicU8::new(self.floor()),
+            pq: Some(Arc::new(pq)),
+            floor: Arc::new(AtomicU8::new(self.floor())),
+            past: false,
         }
     }
 
@@ -177,8 +201,9 @@ impl Identity {
         Ok(Self {
             public: pq.public(secret.public_key().to_bytes()),
             secret,
-            pq: Some(Box::new(pq)),
-            floor: AtomicU8::new(SUITE_LEGACY),
+            pq: Some(Arc::new(pq)),
+            floor: Arc::new(AtomicU8::new(SUITE_LEGACY)),
+            past: false,
         })
     }
 
@@ -199,6 +224,16 @@ impl Identity {
             Err(Error(what))
         } else {
             Ok(())
+        }
+    }
+
+    /// `accept_legacy` for grants and labels, which a snapshot's identity
+    /// always opens (`for_snapshots`).
+    fn accept_legacy_unless_past(&self, what: &'static str) -> Result<(), Error> {
+        if self.past {
+            Ok(())
+        } else {
+            self.accept_legacy(what)
         }
     }
 
@@ -251,7 +286,8 @@ impl Identity {
         )
     }
 
-    /// Opens a legacy box from the holder of `sender`'s X25519 key.
+    /// Opens a legacy box from the holder of `sender`'s X25519 key. The
+    /// caller checks the floor first.
     fn open_box(
         &self,
         sender: &PublicKey,
@@ -259,7 +295,6 @@ impl Identity {
         boxed: &[u8],
         what: &'static str,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, Error> {
-        self.accept_legacy(what)?;
         Ok(zeroize::Zeroizing::new(
             ChaChaBox::new(
                 &crypto_box::PublicKey::from_bytes(*sender.x25519()),
@@ -288,6 +323,7 @@ impl Identity {
             SUITE_LEGACY => {
                 let mut r = Reader::new(body, what);
                 let nonce = r.take(NONCE_LEN)?;
+                self.accept_legacy_unless_past(what)?;
                 self.open_box(sender_key, nonce, r.rest(), what)?
             }
             _ => zeroize::Zeroizing::new(self.open_signed(
@@ -336,6 +372,7 @@ impl Identity {
         let signer = r.bytes()?;
         let (suite, plain) = match tag {
             SIGNED_LABEL => {
+                self.accept_legacy_unless_past(what)?;
                 let nonce = r.take(NONCE_LEN)?;
                 (
                     SUITE_LEGACY,
@@ -387,7 +424,7 @@ impl Identity {
         let plain = match hybrid {
             Some(plain) => plain,
             None => {
-                self.accept_legacy(what)?;
+                self.accept_legacy_unless_past(what)?;
                 self.secret.unseal(sealed).map_err(|_| Error(what))?
             }
         };
@@ -411,6 +448,7 @@ impl Identity {
             SUITE_LEGACY => {
                 let mut r = Reader::new(body, what);
                 let nonce = r.take(NONCE_LEN)?;
+                self.accept_legacy(what)?;
                 self.open_box(introducer_key, nonce, r.rest(), what)?
             }
             _ => zeroize::Zeroizing::new(self.open_signed(
@@ -566,9 +604,17 @@ pub fn sealed_suite(sealed: &[u8]) -> u8 {
 }
 
 /// The suite that a label was sealed in.
+///
+/// A legacy unsigned label starts with a random byte, which can be a hybrid
+/// tag. A hybrid label is always longer than its ML-KEM ciphertext, and a
+/// legacy one is only with a very long name.
 pub fn label_suite(sealed: &[u8]) -> u8 {
     match sealed.first() {
-        Some(&SIGNED_LABEL_HYBRID | &UNSIGNED_LABEL_HYBRID) => SUITE_HYBRID,
+        Some(&SIGNED_LABEL_HYBRID | &UNSIGNED_LABEL_HYBRID)
+            if sealed.len() > ML_KEM_CIPHERTEXT_LEN =>
+        {
+            SUITE_HYBRID
+        }
         _ => SUITE_LEGACY,
     }
 }
@@ -1011,6 +1057,39 @@ mod tests {
             .find(|label| label[0] == UNSIGNED_LABEL_HYBRID)
             .unwrap();
         assert_eq!(new.open_label(7, &label).unwrap(), b"photos");
+        assert_eq!(label_suite(&label), SUITE_LEGACY);
+    }
+
+    #[test]
+    fn a_snapshots_identity_opens_legacy_grants_and_labels_but_nothing_else() {
+        let old = Identity::generate_legacy();
+        let new = old.upgraded();
+        let carol = Identity::generate_legacy();
+        let key = Key::random();
+        let grant = seal_grant(&carol, "carol", old.public_key(), 1, 1, &key).unwrap();
+        let label = seal_signed_label(&carol, "carol", old.public_key(), 1, b"x").unwrap();
+        let what = Introduced {
+            subject: "dave".into(),
+            key: old.public_key().clone(),
+            replaces: None,
+        };
+        let intro = seal_introduction(&carol, "carol", old.public_key(), &what).unwrap();
+
+        let past = new.for_snapshots();
+        new.set_floor(SUITE_HYBRID);
+        assert_eq!(past.floor(), SUITE_HYBRID, "the floor is shared");
+        assert!(new.open_grant(carol.public_key(), 1, &grant).is_err());
+        assert_eq!(
+            past.open_grant(carol.public_key(), 1, &grant).unwrap(),
+            (1, key.clone())
+        );
+        assert_eq!(
+            past.open_signed_label(carol.public_key(), 1, &label)
+                .unwrap(),
+            b"x"
+        );
+        assert!(past.open_introduction(carol.public_key(), &intro).is_err());
+        assert!(seal_grant(&past, "me", carol.public_key(), 1, 1, &key).is_err());
     }
 
     #[test]

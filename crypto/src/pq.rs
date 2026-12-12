@@ -58,7 +58,7 @@ const ALG_SLH_DSA_128S: u8 = 4;
 
 pub(crate) const X25519_LEN: usize = 32;
 const ML_KEM_KEY_LEN: usize = 1184;
-const ML_KEM_CIPHERTEXT_LEN: usize = 1088;
+pub(crate) const ML_KEM_CIPHERTEXT_LEN: usize = 1088;
 const ML_DSA_KEY_LEN: usize = 1952;
 const ML_DSA_SIGNATURE_LEN: usize = 3309;
 const SLH_DSA_KEY_LEN: usize = 32;

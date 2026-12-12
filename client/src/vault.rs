@@ -482,7 +482,7 @@ impl Vault {
         debug_assert_ne!(space, 0, "space 0 is the live filesystem's");
         Self {
             remote: Arc::new(self.remote.at(name)),
-            identity: Arc::clone(&self.identity),
+            identity: Arc::new(self.identity.for_snapshots()),
             // Who this account checked, for showing shares as it does live.
             // Nothing can be sealed in a snapshot, so this risks nothing.
             known: self.known.memory_copy(),
