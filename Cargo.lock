@@ -3552,7 +3552,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "fuser",
@@ -3571,7 +3571,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "getrandom 0.2.17",
@@ -3598,7 +3598,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.2.17",
  "libc",
@@ -3615,7 +3615,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-crypto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2 0.5.3",
  "chacha20poly1305",
@@ -3635,7 +3635,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-embed"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -3652,7 +3652,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-embed-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "js-sys",
  "raft5fs-embed",
@@ -3662,7 +3662,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-eval"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "candle-core",
  "flate2",
@@ -3684,7 +3684,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-fuse"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fuser",
  "libc",
@@ -3705,7 +3705,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-indexer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "lopdf",
@@ -3727,7 +3727,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-objstore"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3747,7 +3747,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "js-sys",
@@ -3763,7 +3763,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-search"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "kamadak-exif",
@@ -3778,7 +3778,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hyper-util",
  "jsonwebtoken",
@@ -3807,7 +3807,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "raft5-client",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "console_error_panic_hook",
  "futures-channel",
@@ -3849,7 +3849,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-webdav"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3870,7 +3870,7 @@ dependencies = [
 
 [[package]]
 name = "raft5fs-wire"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "rand"
