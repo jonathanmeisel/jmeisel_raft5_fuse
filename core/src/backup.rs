@@ -31,8 +31,9 @@ use prost::Message;
 use raft5_client::Client;
 use raft5fs_crypto::Key;
 use raft5fs_crypto::backup::{
-    BACKUP_KEY_LEN, BackupKeyPair, digest, open_part, seal_data_key, seal_part,
+    BackupKeyPair, digest, is_legacy_data_key, open_part, seal_data_key, seal_part,
 };
+use raft5fs_crypto::pq::PublicKey;
 use raft5fs_objstore::name::{RANDOM_LEN, millis};
 use raft5fs_objstore::{Error as ObjError, ObjectName, S3Store};
 use raft5fs_proto::pb::{BackupManifest, BackupObject, BackupPart};
@@ -92,6 +93,9 @@ pub struct BackupInfo {
     pub object_bytes: u64,
     /// The size of the sealed store backup.
     pub kv_bytes: u64,
+    /// Whether it is sealed to an operator key of X25519 alone, so it is
+    /// only as safe as X25519.
+    pub legacy: bool,
 }
 
 /// What `create` did.
@@ -190,7 +194,7 @@ pub async fn create(
     client: &Client,
     serving: Option<Arc<S3Store>>,
     backup: &BackupStore,
-    public_key: &[u8; BACKUP_KEY_LEN],
+    public_key: &PublicKey,
     snapshot: &str,
 ) -> Result<CreateStats, String> {
     validate_name(snapshot)?;
@@ -204,7 +208,7 @@ async fn create_locked(
     client: &Client,
     serving: Option<Arc<S3Store>>,
     backup: &BackupStore,
-    public_key: &[u8; BACKUP_KEY_LEN],
+    public_key: &PublicKey,
     snapshot: &str,
     lease: &mut Lease<'_>,
 ) -> Result<CreateStats, String> {
@@ -252,7 +256,7 @@ async fn create_locked(
         created_unix_ms: millis(SystemTime::now()),
         grid_from_index: grid.map_or(0, |g| g.from_index),
         grid_per_block: grid.map_or(0, |g| g.per_block),
-        sealed_data_key: seal_data_key(public_key, &data_key),
+        sealed_data_key: seal_data_key(public_key, &data_key).map_err(|e| e.to_string())?,
         parts,
         objects,
     };
@@ -514,6 +518,7 @@ pub async fn list(backup: &BackupStore) -> Result<Vec<BackupInfo>, String> {
             objects: manifest.objects.len(),
             object_bytes: manifest.objects.iter().map(|o| o.size).sum(),
             kv_bytes: manifest.parts.iter().map(|p| p.sealed_len).sum(),
+            legacy: is_legacy_data_key(&manifest.sealed_data_key),
         });
     }
     Ok(infos)
@@ -610,7 +615,17 @@ pub async fn fetch_kv(
     let manifest = read_manifest(backup, name).await?;
     let key = key_pair
         .open_data_key(&manifest.sealed_data_key)
-        .map_err(|_| format!("backup {name} was not sealed to this key"))?;
+        .map_err(|_| {
+            let legacy = is_legacy_data_key(&manifest.sealed_data_key);
+            let hint = if legacy == key_pair.public_key().is_legacy() {
+                ""
+            } else if legacy {
+                ", but to an older one, of X25519 alone"
+            } else {
+                ", but to a newer one, with ML-KEM"
+            };
+            format!("backup {name} was not sealed to this key{hint}")
+        })?;
     if manifest.parts.is_empty() {
         return Err(format!("backup {name} has no store backup"));
     }

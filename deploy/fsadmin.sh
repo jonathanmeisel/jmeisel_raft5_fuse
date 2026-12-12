@@ -15,12 +15,13 @@
 #   ./fsadmin.sh [<node>] backup del <NAME>
 #   ./fsadmin.sh [<node>] backup list
 #   ./fsadmin.sh [<node>] backup restore-objects <NAME>
+#   ./fsadmin.sh [<node>] suite [1]
 . "$(dirname "$0")/lib.sh"
 node=$(first_node)
 if (($#)) && node_names | grep -qx -- "$1"; then
     node=$1
     shift
 fi
-(($#)) || die "usage: fsadmin.sh [<node>] (user | snapshot | backup) ..."
+(($#)) || die "usage: fsadmin.sh [<node>] (user | snapshot | backup | suite) ..."
 args=$(printf '%q ' "$@")
 as_root_tty "$node" "/usr/local/sbin/raft5fs-admin $args"

@@ -14,6 +14,7 @@
 #   raft5fs-admin backup del <NAME>
 #   raft5fs-admin backup list
 #   raft5fs-admin backup restore-objects <NAME>
+#   raft5fs-admin suite [1]                the lowest suite allowed; 1 raises it
 #
 # Every command uses the filesystem servers' store account, which is in
 # backup-operators. `backup` needs cluster.conf's BACKUP_* settings.
@@ -23,7 +24,7 @@ STORE="--store-ca /etc/raft5fs/internal-ca.pem --store-cert /etc/raft5fs/node.pe
 SEEDS="${RAFT5FS_SEEDS:-@SEEDS@}"
 
 case ${1:-} in
-user | snapshot)
+user | snapshot | suite)
     . /etc/raft5fs/store.env
     export RAFT5FS_STORE_PASSWORD
     if [ "$1 ${2:-}" = "user add" ]; then
@@ -47,7 +48,7 @@ backup)
         @OBJECT_OPTIONS@@BACKUP_OPTIONS@$SEEDS
     ;;
 *)
-    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
     ;;
 esac

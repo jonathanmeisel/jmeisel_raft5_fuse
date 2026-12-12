@@ -18,6 +18,12 @@
 #                           print one file, e.g. show admin.pw
 #   ./secrets.sh edit <path>
 #                           edit one file in $EDITOR (made if missing)
+#   ./secrets.sh operator [<file>]
+#                           make a new operator backup key pair. The public
+#                           key goes to backup.pub. The private key goes to
+#                           <file>, to keep offline, or else to
+#                           operator/backup.key. An earlier private key
+#                           stays in operator/ for the backups it opens
 #   ./secrets.sh check      every secret is encrypted and opens; nothing
 #                           plaintext is staged in git
 #   ./secrets.sh updatekeys re-encrypt every secret to the recipients in
@@ -139,7 +145,55 @@ put() {
     fi
 }
 
+# Whether a secret at path $1 is sealed only to post-quantum age identities.
+# It reads the recipients off a test encryption, so it follows .sops.yaml as
+# sops does.
+sealed_post_quantum() {
+    local recipients
+    recipients=$(cd "$CLUSTER" && printf test |
+        sops encrypt --input-type binary --output-type json \
+            --filename-override "secrets/$1.sops" /dev/stdin |
+        grep -o '"recipient": *"[^"]*"') || return 1
+    ! grep -qv '"age1pq1' <<<"$recipients"
+}
+
+# Makes a new operator backup key pair. The private key goes to file $1, or
+# into the cluster repo if $1 is empty. The public key is written last: the
+# servers must not seal to a key that nobody has.
+new_operator_key() {
+    local file=$1 server=$OUT/bin/raft5fs-server key=operator/backup.key old
+    [[ -x $server ]] || die "no $server: run ./build.sh"
+    if [[ -n $file ]]; then
+        [[ ! -e $file ]] || die "$file already exists"
+    elif ! sealed_post_quantum "$key"; then
+        die "secrets/$key would be sealed to an X25519 age identity, so it would be no safer than that. Make post-quantum identities first (age-keygen -pq), or keep the key offline: ./secrets.sh operator <file>"
+    fi
+    work=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/dev/shm}" raft5fs-operator.XXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    "$server" backup keygen "$work/key" >/dev/null
+    # An X25519 public key alone is 64 characters.
+    (($(wc -c <"$work/key.pub") > 100)) ||
+        die "$server makes only X25519 keys: run ./build.sh"
+    if [[ -f $STORE/$key.sops ]]; then
+        old=operator/backup-until-$(date -u +%F).key
+        [[ ! -e $STORE/$old.sops ]] || die "secrets/$old.sops already exists"
+        mv "$STORE/$key.sops" "$STORE/$old.sops"
+        echo "kept the earlier private key as secrets/$old.sops, for the backups made until now" >&2
+    fi
+    if [[ -n $file ]]; then
+        install -m 600 "$work/key" "$file"
+        echo "wrote the private key to $file: keep it offline, with a second copy" >&2
+    else
+        put "$key" <"$work/key"
+    fi
+    put backup.pub <"$work/key.pub"
+    echo "next: commit, then ./install.sh --all. New backups are sealed to the new key." >&2
+}
+
 case ${1:-} in
+operator)
+    new_operator_key "${2:-}"
+    ;;
 import)
     from=${2:?usage: secrets.sh import <dir>}
     [[ -d $from ]] || die "no directory $from"
@@ -213,7 +267,7 @@ updatekeys)
     done < <(cd "$STORE" && find . -type f -name '*.sops' | sed 's|^\./||' | sort)
     ;;
 *)
-    sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
     ;;
 esac

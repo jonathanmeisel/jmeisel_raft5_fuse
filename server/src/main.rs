@@ -11,7 +11,8 @@ use raft5fs_core::objects::{
     DEFAULT_GET_TTL, DEFAULT_OBJECT_BLOCK, DEFAULT_OBJECT_FROM, DEFAULT_PUT_TTL, ObjectSettings,
 };
 use raft5fs_core::{DEFAULT_CHUNK_SIZE, FsCore, accounts, snapshots, validate_chunk_size};
-use raft5fs_crypto::backup::{BACKUP_KEY_LEN, BackupKeyPair};
+use raft5fs_crypto::backup::BackupKeyPair;
+use raft5fs_crypto::pq::PublicKey;
 use raft5fs_objstore::http::HttpConfig;
 use raft5fs_objstore::{S3Config, S3Store};
 use raft5fs_proto::invite::{Invite, pem_to_der};
@@ -197,10 +198,12 @@ earlier backup has. A backup is whole once its manifest is written; one
 that fails part way is cleaned up by the next `backup del`. `backup del`
 deletes a backup and every object no other backup uses; it leaves the
 snapshot. Only one backup job runs at a time.
-  `backup keygen FILE` makes the operator key pair: it writes the private
-key to FILE, and the public key to FILE.pub. Give the servers only the
-public key (--backup-public-key), and keep the private key offline: it
-opens every backup's store contents.
+  `backup keygen FILE` makes the operator key pair (X25519 and
+ML-KEM-768): it writes the private key to FILE, and the public key to
+FILE.pub. Give the servers only the public key (--backup-public-key), and
+keep the private key offline: it opens every backup's store contents.
+Backups sealed to an earlier key pair still need that pair's private key.
+`backup list` marks the ones sealed to a key of X25519 alone.
   To restore: `backup fetch-kv NAME OUT` opens the store backup with the
 private key; `raft bootstrap <id> --restore-from OUT` starts a new store
 from it; `backup restore-objects NAME` copies the objects into the
@@ -211,7 +214,8 @@ Suites: `suite` shows the lowest suite that new keys, grants, labels and
 introductions may use; `suite 1` raises it. Suite 0 is the legacy one
 (X25519 alone); suite 1 adds ML-KEM-768 and ML-DSA-65. Raise it only once
 every account has logged in with a client that has post-quantum keys:
-an account that hasn't can then no longer log in usefully.
+nobody can share with an account that hasn't, or revoke a share in a
+folder that it has.
 
 Backup options:
   --backup-endpoint <URL>, --backup-bucket <NAME>, --backup-region <NAME>,
@@ -893,21 +897,13 @@ async fn suite_command(a: Args) {
     }
 }
 
-/// Reads a key file that `backup keygen` wrote: the key in hex.
-fn read_key_file(path: &str) -> [u8; BACKUP_KEY_LEN] {
-    let text = String::from_utf8(read_file(path)).unwrap_or_default();
-    let text = text.trim();
-    let bytes: Option<Vec<u8>> = (text.len() == 2 * BACKUP_KEY_LEN)
-        .then(|| {
-            (0..text.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-                .collect()
-        })
-        .flatten();
-    bytes
-        .and_then(|b| b.try_into().ok())
-        .unwrap_or_else(|| fail(format!("{path} doesn't hold a backup key")))
+/// Reads a `kind` key file that `backup keygen` wrote, in hex, with `read`.
+fn read_key_file<T, E>(path: &str, kind: &str, read: impl FnOnce(&[u8]) -> Result<T, E>) -> T {
+    String::from_utf8(read_file(path))
+        .ok()
+        .and_then(|text| raft5fs_wire::from_hex(text.trim()))
+        .and_then(|bytes| read(&bytes).ok())
+        .unwrap_or_else(|| fail(format!("{path} doesn't hold a backup {kind} key")))
 }
 
 /// Writes `text` to a new file at `path` that only its owner can read.
@@ -936,16 +932,13 @@ async fn backup_command(a: Args) {
         Some("keygen") => {
             let path = arg("file");
             let pair = BackupKeyPair::generate();
-            let public = raft5fs_wire::hex(&pair.public_key());
-            write_secret_file(
-                &path,
-                &format!("{}\n", raft5fs_wire::hex(pair.to_bytes().as_ref())),
-            );
+            let public = raft5fs_wire::hex(pair.public_key().as_bytes());
+            write_secret_file(&path, &format!("{}\n", raft5fs_wire::hex(&pair.to_bytes())));
             let public_path = format!("{path}.pub");
             std::fs::write(&public_path, format!("{public}\n"))
                 .unwrap_or_else(|e| fail(format!("cannot write {public_path}: {e}")));
             println!("private key written to {path}: keep it offline");
-            println!("public key written to {public_path}: {public}");
+            println!("public key written to {public_path}");
         }
         Some("create") => {
             let snapshot = arg("snapshot");
@@ -954,7 +947,15 @@ async fn backup_command(a: Args) {
                 a.backup_public_key
                     .as_deref()
                     .unwrap_or_else(|| usage("backup create needs --backup-public-key")),
+                "public",
+                PublicKey::from_bytes,
             );
+            if !public_key.can_receive_hybrid() {
+                eprintln!(
+                    "warning: the backup public key is X25519 alone; make a post-quantum one \
+                     with `backup keygen`, and keep the old private key for the old backups"
+                );
+            }
             let serving = object_space(&a);
             let backup = backup_store(&a, serving.as_ref().map(|(c, _)| c));
             let serving = serving.map(|(config, http)| Arc::new(store_for(&config, http)));
@@ -988,21 +989,26 @@ async fn backup_command(a: Args) {
             for b in backup::list(&backup).await.unwrap_or_else(|e| fail(e)) {
                 let secs = raft5fs_proto::clock::secs(b.created);
                 println!(
-                    "{}\t{secs}\t{} objects\t{} object bytes\t{} store bytes",
-                    b.name, b.objects, b.object_bytes, b.kv_bytes
+                    "{}\t{secs}\t{} objects\t{} object bytes\t{} store bytes{}",
+                    b.name,
+                    b.objects,
+                    b.object_bytes,
+                    b.kv_bytes,
+                    if b.legacy { "\told key (X25519)" } else { "" }
                 );
             }
         }
         Some("fetch-kv") => {
             let name = arg("backup");
             let out = arg("output file");
-            let private_key = read_key_file(
+            let pair = read_key_file(
                 a.backup_private_key
                     .as_deref()
                     .unwrap_or_else(|| usage("backup fetch-kv needs --backup-private-key")),
+                "private",
+                BackupKeyPair::from_bytes,
             );
             let backup = backup_store(&a, None);
-            let pair = BackupKeyPair::from_bytes(private_key);
             let written = backup::fetch_kv(&backup, &pair, &name, std::path::Path::new(&out))
                 .await
                 .unwrap_or_else(|e| fail(e));

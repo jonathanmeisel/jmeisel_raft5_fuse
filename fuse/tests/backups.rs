@@ -76,7 +76,7 @@ fn create(
         &h.client,
         Some(h.serving_store()),
         backup,
-        &key.public_key(),
+        key.public_key(),
         name,
     ))
 }
@@ -125,6 +125,7 @@ fn a_backup_holds_the_snapshots_objects_and_its_sealed_store() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "s1");
     assert_eq!(listed[0].objects, 2);
+    assert!(!listed[0].legacy);
 
     // Backing up the same snapshot again is refused.
     let again = create(&h, &backup, &key, "s1").unwrap_err();
@@ -298,6 +299,37 @@ fn only_the_operator_key_opens_the_store_backup() {
         .unwrap_err();
     assert!(why.contains("not sealed to this key"), "{why}");
     assert!(!out.exists());
+}
+
+/// After the operator's key pair is replaced, the backups made before and
+/// after each open with their own key pair, and the list tells them apart.
+#[test]
+fn backups_to_an_old_and_a_new_operator_key_both_open() {
+    let (h, _space, backup) = setup();
+    let old = BackupKeyPair::from_bytes(&[7; 32]).unwrap();
+    let new = BackupKeyPair::generate();
+    h.snapshot("s1");
+    create(&h, &backup, &old, "s1").unwrap();
+    h.snapshot("s2");
+    create(&h, &backup, &new, "s2").unwrap();
+
+    let listed = h.runtime.block_on(backup::list(&backup)).unwrap();
+    let legacy: Vec<_> = listed.iter().map(|b| (b.name.as_str(), b.legacy)).collect();
+    assert_eq!(legacy, [("s1", true), ("s2", false)]);
+
+    let dir = support::temp_dir("restore");
+    let fetch = |key, name: &str| {
+        let out = dir.join(name);
+        h.runtime
+            .block_on(backup::fetch_kv(&backup, key, name, &out))
+    };
+    assert!(fetch(&old, "s1").unwrap() > 0);
+    assert!(fetch(&new, "s2").unwrap() > 0);
+    let why = fetch(&new, "s1").unwrap_err();
+    assert!(why.contains("to an older one"), "{why}");
+    let why = fetch(&old, "s2").unwrap_err();
+    assert!(why.contains("to a newer one"), "{why}");
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// A failed restore leaves no part of the store's contents behind.
