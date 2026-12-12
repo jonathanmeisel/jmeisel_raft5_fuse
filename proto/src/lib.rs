@@ -9,6 +9,8 @@ pub mod link;
 pub mod os_bytes;
 pub mod public_link;
 pub mod timing;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tls;
 pub mod types;
 mod wire;
 

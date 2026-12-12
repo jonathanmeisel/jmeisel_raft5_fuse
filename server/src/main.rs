@@ -1165,6 +1165,7 @@ async fn web_port(a: &Args) -> Option<WebPort> {
 }
 
 fn main() {
+    raft5fs_proto::tls::install_provider();
     let args = parse_args();
     let runtime = Runtime::new().expect("failed to start tokio runtime");
     match args.positional.first().map(String::as_str) {

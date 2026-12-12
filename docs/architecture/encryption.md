@@ -18,6 +18,7 @@ details.
 | Name tags, invitation proofs | HMAC-SHA-256 |
 | Fingerprints | SHA-256 of the public key bundle |
 | Session tokens (servers only) | HS256 JWT signed with `token.key` |
+| Connections (native port, web port, store, object store) | TLS through rustls and aws-lc-rs, offering the hybrid X25519MLKEM768 key exchange first (`proto/src/tls.rs`) |
 
 Every ciphertext is bound, as associated data, to its purpose, its inode,
 and its versions. So the server can't use one ciphertext in place of

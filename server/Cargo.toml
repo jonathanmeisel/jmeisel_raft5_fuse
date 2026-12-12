@@ -26,10 +26,13 @@ libc = { workspace = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
-# The web port's test calls it as a browser would: gRPC-Web, and CORS.
+# The web port's test calls it as a browser would: gRPC-Web, and CORS. The
+# TLS test does handshakes with rustls directly, to see what they agree on.
 [dev-dependencies]
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 raft5fs-client = { workspace = true }
 raft5fs-testkit = { workspace = true }
 reqwest = { version = "0.13", default-features = false }
+rustls = { workspace = true }
+tokio-rustls = { version = "0.26", default-features = false }
 tokio = { workspace = true, features = ["macros", "net"] }
