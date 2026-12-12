@@ -3,7 +3,7 @@
 
 use clap::Args;
 use raft5fs_proto::errno;
-use raft5fs_proto::types::{FsError, Kind};
+use raft5fs_proto::types::{FsError, Kind, LINK_PREFIX};
 
 use super::prune::report;
 use super::{ConnectArgs, Outcome, log_in, runtime};
@@ -49,7 +49,8 @@ pub struct SuiteArgs {
     /// 1 to raise it.
     #[arg(value_parser = clap::value_parser!(u8).range(1..=1))]
     pub raise: Option<u8>,
-    /// Raise it even if shares to this account would stop opening.
+    /// Raise it even if shares to this account would stop opening, or
+    /// revocations in its folders would fail.
     #[arg(long, requires = "raise")]
     pub force: bool,
 }
@@ -213,6 +214,16 @@ pub fn suite(connect: &ConnectArgs, args: SuiteArgs) -> Outcome {
              you trust who named it"
         );
     }
+    for (label, user) in &left.grantees {
+        if user.starts_with(LINK_PREFIX) {
+            println!("{label}: public link {user} has old keys; raft5fs rotate moves it");
+        } else {
+            println!(
+                "{label}: shared with {user}, whose keys are the old kind: they log in once \
+                 with an updated raft5fs or the web app"
+            );
+        }
+    }
     if !left.people.is_empty() {
         println!(
             "keys of the old kind, so nothing can be shared with them after this: {}",
@@ -224,7 +235,9 @@ pub fn suite(connect: &ConnectArgs, args: SuiteArgs) -> Outcome {
     }
     if left.blocks() && !args.force {
         return Err(
-            "not raised: the shares above would stop opening (--force raises it anyway)".into(),
+            "not raised: the shares above would stop opening, or could no longer be revoked \
+             (--force raises it anyway)"
+                .into(),
         );
     }
     runtime

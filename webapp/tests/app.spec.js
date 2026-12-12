@@ -856,6 +856,102 @@ test("trusted keys follow an account, and a changed key needs its new fingerprin
   expect(problems.flat()).toEqual([]);
 });
 
+/// The accounts that web_dev enrolled with old keys, and their public link.
+const legacy = () => JSON.parse(readFileSync(new URL("../config/local/legacy.json", import.meta.url), "utf8"));
+
+test("old accounts move to post-quantum keys, and vouched keys ask for a check", async ({ browser }) => {
+  // Otto shares old-photos with vera, and through a public link. All of it
+  // is from before post-quantum keys. They trust each other's old keys.
+  const otto = await (await browser.newContext()).newPage();
+  const vera = await (await browser.newContext()).newPage();
+  const problems = [otto, vera].map(watch);
+  const before = legacy();
+  const person = (page, user) => page.locator(".person").filter({ hasText: user });
+
+  async function arrive(page, user) {
+    await page.goto("/");
+    await page.getByLabel("Filesystem").selectOption(localFsId());
+    await login(page, user);
+  }
+  async function safetyCode(page) {
+    await accountMenu(page, "My safety code");
+    const words = (await page.locator(".words").innerText()).trim();
+    await page.keyboard.press("Escape");
+    return words;
+  }
+
+  let ottoWords;
+  await test.step("otto logs in, has new keys and all his files", async () => {
+    await arrive(otto, "otto");
+    ottoWords = await safetyCode(otto);
+    expect(ottoWords).not.toBe(before.words.otto);
+    await open(otto, "old-photos");
+    expect((await download(otto, "note.txt")).toString()).toBe("sealed the old way");
+    // Vera and the link still have old keys, so old sealing stays allowed.
+    const left = cli("otto", ["suite"]);
+    expect(left).toContain("lowest suite: 0");
+    expect(left).toContain("shared with vera, whose keys are the old kind");
+    expect(left).toMatch(/public link link-\S+ has old keys/);
+  });
+
+  await test.step("vera sees that otto's new key is only vouched for, and checks it", async () => {
+    await arrive(vera, "vera");
+    await open(vera, "old-photos");
+    expect((await download(vera, "note.txt")).toString()).toBe("sealed the old way");
+    expect(cli("vera", ["people"])).toContain("to check in person or on a call: otto");
+    await accountMenu(vera, "People");
+    await expect(person(vera, "otto")).toContainText("vouched, check in person", SLOW);
+    // Only someone she checked herself can introduce others to her.
+    await expect(vera.getByRole("checkbox", { name: "Trust people otto checks" })).toHaveCount(0);
+    await person(vera, "otto").getByRole("button", { name: "Check safety code…" }).click();
+    await vera.getByLabel("Their safety code").fill(before.words.otto);
+    await vera.getByRole("button", { name: "Check", exact: true }).click();
+    await expect(vera.getByText(/don't match the key/)).toBeVisible(SLOW);
+    await vera.getByLabel("Their safety code").fill(ottoWords);
+    await vera.getByRole("button", { name: "Check", exact: true }).click();
+    await expect(person(vera, "otto")).toContainText("checked", SLOW);
+    await expect(person(vera, "otto")).not.toContainText("vouched");
+    await vera.getByRole("button", { name: "Close" }).click();
+  });
+
+  await test.step("otto seals the folder again from the command line", async () => {
+    expect(cli("otto", ["reseal-grants"])).toContain("sealed 1 grants");
+    const rotated = cli("otto", ["rotate", "--all"]);
+    expect(rotated).toContain("1 public links moved");
+    expect(rotated).not.toContain("not all done");
+    expect(cli("otto", ["suite", "1"])).toContain("lowest suite: 1; nothing sealed the old way");
+  });
+
+  await test.step("the public link still works, at the same address", async () => {
+    const visitor = await (await browser.newContext()).newPage();
+    problems.push(watch(visitor));
+    await visitor.goto(`/#link=${before.link}`);
+    await expect(item(visitor, "note.txt")).toBeVisible(SLOW);
+    expect((await download(visitor, "note.txt")).toString()).toBe("sealed the old way");
+    await visitor.close();
+  });
+
+  await test.step("vera's next login finishes her move by itself", async () => {
+    await vera.reload();
+    await login(vera, "vera");
+    await expect.poll(() => cli("vera", ["suite"]), SLOW).toContain("lowest suite: 1");
+    await open(vera, "old-photos");
+    expect((await download(vera, "note.txt")).toString()).toBe("sealed the old way");
+  });
+
+  await test.step("a key change that doesn't check is a warning, and trusts nothing", async () => {
+    expect((await fetch(`${REISSUE}/forge/vera`)).ok).toBe(true);
+    await otto.reload();
+    await login(otto, "otto");
+    await accountMenu(otto, "People");
+    await expect(person(otto, "vera")).toContainText("key changed", SLOW);
+    await expect(person(otto, "vera")).not.toContainText("vouched");
+    await expect(person(otto, "vera").getByRole("button", { name: "Check new safety code…" })).toBeVisible();
+  });
+
+  expect(problems.flat()).toEqual([]);
+});
+
 test("storage, size limits, and giving a folder away", async ({ browser }) => {
   const jack = await (await browser.newContext()).newPage();
   const kim = await (await browser.newContext()).newPage();

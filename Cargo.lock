@@ -3764,6 +3764,7 @@ dependencies = [
  "raft5fs-objstore",
  "raft5fs-proto",
  "raft5fs-server",
+ "raft5fs-wire",
  "rcgen",
  "tokio",
  "tokio-util",

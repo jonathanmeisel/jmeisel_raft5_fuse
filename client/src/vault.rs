@@ -382,7 +382,15 @@ fn corrupt(ino: u64, e: impl std::fmt::Display) -> FsError {
 /// has no post-quantum keys, and the account's floor no longer allows
 /// the legacy suite.
 fn unsealable(user: &str) -> impl Fn(raft5fs_crypto::Error) -> FsError + '_ {
-    move |e| FsError::new(errno::EPERM, format!("can't seal to {user}: {e}"))
+    move |e| {
+        FsError::new(
+            errno::EPERM,
+            format!(
+                "can't seal to {user}: {e}. Their keys become post-quantum once they log in \
+                 with an updated raft5fs or the web app."
+            ),
+        )
+    }
 }
 
 pub struct Vault {

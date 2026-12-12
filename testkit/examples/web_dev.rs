@@ -2,7 +2,7 @@
 //! store, a fake object store, and a server whose web port is plain HTTP.
 //!
 //! usage: cargo run -p raft5fs-testkit --example web_dev --
-//!            [--origin URL] [--port N] [--out DIR] [--user NAME]...
+//!            [--origin URL] [--port N] [--out DIR] [--user NAME]... [--legacy-user NAME]...
 //!
 //! - `--origin`: the app's origin (default `http://localhost:5173`, Vite's).
 //! - `--port`: the native port; the web port is the next one, and the
@@ -11,22 +11,34 @@
 //!   filesystem, and `invites.json`, an invitation for each user (default
 //!   `webapp/config/local`).
 //! - `--user`: a user to invite (default `alice` and `bob`).
+//! - `--legacy-user`: a user enrolled already, with password
+//!   `LEGACY_PASSWORD` and the keys of a client from before protocol 15.
+//!   They trust each other. The first shares the folder `old-photos` with
+//!   the rest, and makes a public link to it. `legacy.json` in `--out`
+//!   holds each one's safety code (`words`), and the link (`link`).
 //!
 //! The port after the object store's is for tests, on this machine only. It
 //! answers `GET /reissue/<user>` with a new invitation for an existing user,
 //! as `raft5fs-server user add` would give an administrator, for tests where
 //! someone enrolls again. `GET /snapshot/<name>` takes a snapshot, as the
-//! snapshot timer does on a cluster.
+//! snapshot timer does on a cluster. `GET /forge/<user>` swaps the user's
+//! key for another, with a key change whose proof doesn't check, as a
+//! server that lies would.
 //!
 //! It prints `ready` once everything serves, then serves until killed.
 //! Nothing is kept: each run is a new, empty filesystem.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use raft5fs_client::remote::{Credentials, Remote};
+use raft5fs_client::vault::Vault;
 use raft5fs_core::{FsCore, accounts, snapshots};
+use raft5fs_crypto::identity::{Identity, fingerprint_words};
+use raft5fs_crypto::password::KdfParams;
 use raft5fs_objstore::fake::FakeStore;
 use raft5fs_proto::invite::Invite;
 use raft5fs_proto::types::Caps;
@@ -40,11 +52,16 @@ use tokio::net::TcpListener;
 /// (the test grid's two chunks).
 const CHUNK_SIZE: u64 = 1 << 20;
 
+/// The password of every `--legacy-user`: the one that the web app's tests
+/// use for everyone.
+const LEGACY_PASSWORD: &str = "correct horse battery staple";
+
 fn main() {
     let mut origin = "http://localhost:5173".to_string();
     let mut port: u16 = 27160;
     let mut out = PathBuf::from("webapp/config/local");
     let mut users = Vec::new();
+    let mut legacy_users = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
@@ -53,6 +70,7 @@ fn main() {
             "--port" => port = value().parse().expect("--port takes a number"),
             "--out" => out = value().into(),
             "--user" => users.push(value()),
+            "--legacy-user" => legacy_users.push(value()),
             _ => panic!("unknown option {arg}"),
         }
     }
@@ -140,6 +158,8 @@ fn main() {
             format!("{{\n{}\n}}\n", invites.join(",\n")),
         )
         .expect("invites.json");
+        let legacy = legacy_accounts(&client, &native_address, &legacy_users).await;
+        std::fs::write(out.join("legacy.json"), legacy).expect("legacy.json");
         let admin = TcpListener::bind(("127.0.0.1", port + 3))
             .await
             .expect("the reissue port");
@@ -149,9 +169,116 @@ fn main() {
     });
 }
 
+/// Enrols `users` as a client from before protocol 15 does, and gives them
+/// something old to move (see `--legacy-user`). Returns `legacy.json`.
+async fn legacy_accounts(client: &raft5_client::Client, server: &str, users: &[String]) -> String {
+    let servers = [server.to_string()];
+    let credentials = |user: &str| Credentials {
+        allow_plaintext: true,
+        ..Credentials::new(user, LEGACY_PASSWORD)
+    };
+    let mut vaults = Vec::new();
+    let mut words = Vec::new();
+    for user in users {
+        let code = accounts::add(client, user, Caps::ADMIN | Caps::LINKS, Caps::NONE)
+            .await
+            .expect("an enrolment code");
+        let key =
+            Remote::enrol_legacy(&servers, None, credentials(user), &code, KdfParams::DEFAULT)
+                .await
+                .expect("a legacy account");
+        words.push(fingerprint_words(&key));
+        let remote = Remote::open_without_upgrade(&servers, credentials(user), None)
+            .await
+            .expect("a legacy login");
+        vaults.push(Vault::new(Arc::new(remote)).expect("a legacy vault"));
+    }
+    for (i, vault) in vaults.iter().enumerate() {
+        for (j, user) in users.iter().enumerate().filter(|&(j, _)| j != i) {
+            vault.trust(user, &words[j]).await.expect("trust");
+        }
+    }
+    let mut link = String::new();
+    if let Some(owner) = vaults.first() {
+        let label = OsStr::new("old-photos");
+        let folder = owner.create_volume(label, 0o755).await.expect("a volume");
+        let file = owner
+            .create(folder.ino, OsStr::new("note.txt"), 0o644)
+            .await
+            .expect("a file");
+        owner
+            .write(file.ino, 0, b"sealed the old way")
+            .await
+            .expect("a write");
+        for user in &users[1..] {
+            owner
+                .grant(folder.ino, user, false, label)
+                .await
+                .expect("a grant");
+        }
+        let (user, secret) = owner
+            .create_link(folder.ino, "/old-photos", label, None)
+            .await
+            .expect("a public link");
+        link = raft5fs_proto::public_link::PublicLink {
+            fs_id: raft5fs_client::fs_id(&fs_ca_der()),
+            user,
+            secret,
+        }
+        .encode();
+    }
+    let words: Vec<String> = users
+        .iter()
+        .zip(&words)
+        .map(|(user, words)| format!("    \"{user}\": \"{words}\""))
+        .collect();
+    format!(
+        "{{\n  \"words\": {{\n{}\n  }},\n  \"link\": \"{link}\"\n}}\n",
+        words.join(",\n")
+    )
+}
+
+/// Swaps `user`'s stored key for one that nobody proved, with a key change
+/// that says otherwise. Only a server can write these records, and its own
+/// calls refuse to, so this writes them as they are stored
+/// (raft5fs-core's `accounts`).
+async fn forge(client: &raft5_client::Client, user: &str) -> Result<(), String> {
+    let text = |e: raft5_client::Error| e.to_string();
+    let keys = accounts::get(client, user)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no such user")?;
+    let forged = Identity::generate().public_key().as_bytes().to_vec();
+    let mut account = Vec::new();
+    for field in [
+        &keys.salt,
+        &keys.kdf_params,
+        &keys.verifier,
+        &forged,
+        &keys.wrapped_private_key,
+    ] {
+        raft5fs_wire::put_bytes(&mut account, field);
+    }
+    let mut change = Vec::new();
+    for field in [&keys.public_key, &forged, &vec![7; 8000]] {
+        raft5fs_wire::put_bytes(&mut change, field);
+    }
+    let key = |prefix: &[u8]| [prefix, user.as_bytes()].concat();
+    client
+        .write(&key(b"\x06x/"), Some(&change))
+        .await
+        .map_err(text)?;
+    client
+        .write(&key(b"\x06k/"), Some(&account))
+        .await
+        .map_err(text)?;
+    Ok(())
+}
+
 /// Answers `GET /reissue/<user>` with a new invitation for `user`, whose
-/// code replaces any earlier one, and `GET /snapshot/<name>` by taking that
-/// snapshot (see the top of this file).
+/// code replaces any earlier one, `GET /snapshot/<name>` by taking that
+/// snapshot, and `GET /forge/<user>` by forging a key change (see the top of
+/// this file).
 async fn control(listener: TcpListener, client: raft5_client::Client, server: String, ca: Vec<u8>) {
     loop {
         let Ok((mut socket, _)) = listener.accept().await else {
@@ -169,6 +296,18 @@ async fn control(listener: TcpListener, client: raft5_client::Client, server: St
         if let Some(name) = asked("GET /snapshot/") {
             let (status, body) = match snapshots::create(&client, Some(&name)).await {
                 Ok(made) => ("200 OK", made.name),
+                Err(e) => ("400 Bad Request", e),
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+            continue;
+        }
+        if let Some(user) = asked("GET /forge/") {
+            let (status, body) = match forge(&client, &user).await {
+                Ok(()) => ("200 OK", String::new()),
                 Err(e) => ("400 Bad Request", e),
             };
             let reply = format!(

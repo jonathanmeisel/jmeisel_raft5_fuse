@@ -387,7 +387,7 @@ async fn open(
             ),
         ));
     }
-    Ok(Fs(Rc::new(Inner {
+    let inner = Rc::new(Inner {
         session,
         fs_id: config.fs_id.clone(),
         store: browser,
@@ -397,7 +397,14 @@ async fn open(
         grants: RefCell::new(None),
         version_paths: RefCell::new(HashMap::new()),
         search: search::State::default(),
-    })))
+    });
+    // The rest of an old account's move to post-quantum keys. It isn't a
+    // reason to wait, or to fail: the next login tries again.
+    let moving = Rc::clone(&inner);
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = moving.vault().finish_upgrade().await;
+    });
+    Ok(Fs(inner))
 }
 
 /// A logged-in session.
@@ -2039,7 +2046,8 @@ impl Fs {
                 user: String,
                 fingerprint: Fingerprint,
                 key_changed: bool,
-                /// `checked` (safety code), `invited`, or `introduced`.
+                /// `checked` (safety code), `invited`, `introduced`, or
+                /// `vouched` (a new key that only their old one proves).
                 how: &'static str,
                 /// Who introduced them, for `introduced`.
                 by: Option<String>,

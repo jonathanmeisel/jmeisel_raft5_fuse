@@ -360,7 +360,11 @@ fn old_shares_move_to_post_quantum_keys_and_the_floor_goes_up() {
     let stats = rt.block_on(pat.reseal_grants()).unwrap();
     assert_eq!((stats.grants, stats.labels), (0, 1), "{stats:?}");
     let left = rt.block_on(pat.legacy_left()).unwrap();
-    assert!(!left.blocks() && left.labels.is_empty(), "{left:?}");
+    assert!(left.grants.is_empty() && left.labels.is_empty(), "{left:?}");
+    // The link still has old keys: with a raised floor, pat couldn't give
+    // the folder a new key.
+    assert_eq!(left.grantees, [("from olive".to_string(), link.clone())]);
+    assert!(left.blocks() && !rt.block_on(pat.finish_upgrade()).unwrap());
     let pat_fresh = vault(&backend, "pat");
     let roots = rt.block_on(pat_fresh.root_entries()).unwrap();
     assert_eq!(roots, [(OsStr::new("from olive").to_owned(), docs)]);
@@ -435,6 +439,8 @@ fn old_shares_move_to_post_quantum_keys_and_the_floor_goes_up() {
 
     // Pat raises his floor: his other devices take it from his trusted
     // keys, and nothing sealed the old way opens for them.
+    let left = rt.block_on(pat.legacy_left()).unwrap();
+    assert!(left.is_empty(), "{left:?}");
     rt.block_on(pat.raise_floor()).unwrap();
     assert_eq!(pat.floor(), SUITE_HYBRID);
     let pat_other = vault(&backend, "pat");
@@ -520,4 +526,76 @@ fn a_rotation_says_whose_grants_stay_the_old_kind() {
     // Sam hasn't logged in with an updated client, so his grant waits.
     let stats = rt.block_on(tester.reseal_grants()).unwrap();
     assert_eq!(stats.waiting, ["sam"]);
+}
+
+#[test]
+fn an_app_finishes_the_move_once_nothing_old_is_left() {
+    let backend = Backend::start(TEST_CHUNK_SIZE, false, true);
+    let rt = &backend.runtime;
+    let olive_key = enrol_legacy(&backend, "olive").unwrap();
+    let pat_key = enrol_legacy(&backend, "pat").unwrap();
+    let olive = legacy_vault(&backend, "olive");
+    let pat = legacy_vault(&backend, "pat");
+    rt.block_on(olive.trust("pat", &fingerprint_words(&pat_key)))
+        .unwrap();
+    rt.block_on(pat.trust("olive", &fingerprint_words(&olive_key)))
+        .unwrap();
+    let docs = rt
+        .block_on(olive.create_volume(OsStr::new("docs"), 0o755))
+        .unwrap()
+        .ino;
+    rt.block_on(olive.grant(docs, "pat", false, OsStr::new("docs")))
+        .unwrap();
+    // An old client's account can't finish.
+    assert!(!rt.block_on(olive.finish_upgrade()).unwrap());
+
+    // Olive moves first. Pat still has old keys, so her floor stays: she
+    // must be able to revoke his grant.
+    let olive = vault(&backend, "olive");
+    rt.block_on(olive.sync_pins()).unwrap();
+    assert!(!rt.block_on(olive.finish_upgrade()).unwrap());
+    let left = rt.block_on(olive.legacy_left()).unwrap();
+    assert_eq!(left.grantees, [("docs".to_string(), "pat".to_string())]);
+    assert_eq!(left.people, ["pat"]);
+    assert_eq!(olive.floor(), SUITE_LEGACY);
+
+    // Pat moves, but his grant is still the old kind until olive's next
+    // login seals it again. Then both finish.
+    let pat = vault(&backend, "pat");
+    rt.block_on(pat.sync_pins()).unwrap();
+    assert!(!rt.block_on(pat.finish_upgrade()).unwrap());
+    assert!(rt.block_on(olive.finish_upgrade()).unwrap());
+    assert!(rt.block_on(pat.finish_upgrade()).unwrap());
+    assert_eq!((olive.floor(), pat.floor()), (SUITE_HYBRID, SUITE_HYBRID));
+    rt.block_on(vault(&backend, "pat").readdir(docs)).unwrap();
+    rt.block_on(olive.revoke(docs, "pat")).unwrap();
+
+    // A new account has nothing old. It can't share with someone who
+    // hasn't moved, and the refusal says what they must do.
+    backend.enrol("ida");
+    let ida = vault(&backend, "ida");
+    assert!(rt.block_on(ida.finish_upgrade()).unwrap());
+    let sam = enrol_legacy(&backend, "sam").unwrap();
+    rt.block_on(ida.trust("sam", &fingerprint_words(&sam)))
+        .unwrap();
+    let mine = rt
+        .block_on(ida.create_volume(OsStr::new("mine"), 0o755))
+        .unwrap()
+        .ino;
+    // A trusted person whose account is gone doesn't count.
+    let tia = enrol_legacy(&backend, "tia").unwrap();
+    rt.block_on(ida.trust("tia", &fingerprint_words(&tia)))
+        .unwrap();
+    rt.block_on(accounts::remove(&backend.client, "tia"))
+        .unwrap();
+    assert_eq!(rt.block_on(ida.legacy_left()).unwrap().people, ["sam"]);
+    let refused = rt
+        .block_on(ida.grant(mine, "sam", false, OsStr::new("mine")))
+        .unwrap_err();
+    assert_eq!(refused.errno, codes::EPERM);
+    assert!(refused.message.contains("log in"), "{refused}");
+    // Once he moves, it goes through.
+    vault(&backend, "sam");
+    rt.block_on(ida.grant(mine, "sam", false, OsStr::new("mine")))
+        .unwrap();
 }

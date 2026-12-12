@@ -63,12 +63,23 @@ pub struct LegacyLeft {
     /// Trusted people whose keys are the old kind. Nothing can be shared
     /// with them.
     pub people: Vec<String>,
+    /// Shares of this account's that hold a grant to someone, or to a
+    /// public link, whose keys are the old kind: the share's label and the
+    /// user. A new key can't be sealed to them, so a revocation there would
+    /// fail.
+    pub grantees: Vec<(String, String)>,
 }
 
 impl LegacyLeft {
-    /// Whether raising the floor would lose access to anything.
+    /// Whether raising the floor would lose access to anything, or break
+    /// revocations.
     pub fn blocks(&self) -> bool {
-        self.own_key || !self.grants.is_empty()
+        self.own_key || !self.grants.is_empty() || !self.grantees.is_empty()
+    }
+
+    /// Whether nothing uses the old suite.
+    pub fn is_empty(&self) -> bool {
+        !self.blocks() && self.labels.is_empty() && self.people.is_empty()
     }
 }
 
@@ -364,13 +375,30 @@ impl Vault {
     }
 
     /// What still uses the old suite, which a raised floor would refuse.
+    /// Follows trusted people to their new keys first.
     pub async fn legacy_left(&self) -> Result<LegacyLeft, FsError> {
         let mut left = LegacyLeft {
             own_key: self.identity.is_legacy(),
             ..LegacyLeft::default()
         };
-        for grant in self.remote.list_grants().await? {
+        let (grants, covered) = self.remote.list_grants_covered().await?;
+        for grant in grants {
             let label = self.root_label(&grant).await.to_string_lossy().into_owned();
+            if grant.writable && !covered.contains(&grant.ino) {
+                let mut users: Vec<String> = self
+                    .remote
+                    .grants_under(grant.ino)
+                    .await?
+                    .into_iter()
+                    .flat_map(|n| n.grantees)
+                    .filter(|g| PublicKey::from_bytes(&g.public_key).is_ok_and(|k| k.is_legacy()))
+                    .map(|g| g.user)
+                    .collect();
+                users.sort();
+                users.dedup();
+                left.grantees
+                    .extend(users.into_iter().map(|user| (label.clone(), user)));
+            }
             if sealed_suite(&grant.sealed_key) == SUITE_LEGACY {
                 let sender = grant_sender(&grant.sealed_key).unwrap_or("?").to_string();
                 left.grants.push((label, sender));
@@ -380,14 +408,20 @@ impl Vault {
                 left.labels.push(label);
             }
         }
-        let mut people: Vec<(String, PublicKey)> = self
-            .known
-            .entries()
-            .into_iter()
-            .filter(|(user, key)| !user.starts_with(LINK_PREFIX) && key.is_legacy())
-            .collect();
-        people.sort();
-        left.people = people.into_iter().map(|(user, _)| user).collect();
+        for (user, key) in self.known.entries() {
+            if user.starts_with(LINK_PREFIX) || !key.is_legacy() {
+                continue;
+            }
+            // They may have moved since this account last looked.
+            match self.follow_key(&user).await {
+                Ok(Some(new)) if !new.is_legacy() => {}
+                Ok(_) => left.people.push(user),
+                // Their account was removed.
+                Err(e) if e.errno == errno::ENOENT => {}
+                Err(e) => return Err(e),
+            }
+        }
+        left.people.sort();
         Ok(left)
     }
 
@@ -406,6 +440,31 @@ impl Vault {
         self.merge_pins(false, &[], &[]).await?;
         self.forget_all();
         Ok(())
+    }
+
+    /// Finishes the move to post-quantum sealing as far as it goes without
+    /// rotating: seals again what `reseal_grants` can, then raises the floor
+    /// if nothing at all uses the old suite. Returns whether the floor is up.
+    ///
+    /// For an app to run after each login, so people who never use the
+    /// command line finish too. Does nothing for a public link, or on
+    /// servers before protocol 15.
+    pub async fn finish_upgrade(&self) -> Result<bool, FsError> {
+        if self.floor() >= SUITE_HYBRID {
+            return Ok(true);
+        }
+        if self.identity.is_legacy()
+            || self.remote.protocol() < since::POST_QUANTUM
+            || self.remote.username().starts_with(LINK_PREFIX)
+        {
+            return Ok(false);
+        }
+        self.reseal_grants().await?;
+        if !self.legacy_left().await?.is_empty() {
+            return Ok(false);
+        }
+        self.raise_floor().await?;
+        Ok(true)
     }
 
     /// The lowest suite this account makes or opens.

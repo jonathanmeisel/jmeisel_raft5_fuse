@@ -30,7 +30,7 @@ export default async function () {
     throw new Error("build it first: cargo build -p raft5fs-testkit --example web_dev");
   }
   const users = ["alice", "bob", "carol", "erin", "frank", "gina", "hank", "iris", "jack", "kim", "lena", "mona", "nils", "olga", "pia", "quinn", "rosa", "sam", "tom", "uma", "val", "wes", "xia", "yan", "kai", "lux", "mia", "ned", "oli", "max", "pat", "ola", "opal", "gus", "rex", "rae", "zed", "tess"].flatMap((u) => ["--user", u]);
-  const backend = spawn(binary, ["--origin", "http://localhost:4173", "--out", `${app}config/local`, ...users], {
+  const backend = spawn(binary, ["--origin", "http://localhost:4173", "--out", `${app}config/local`, ...users, "--legacy-user", "otto", "--legacy-user", "vera"], {
     cwd: root,
   });
   await waitFor(backend, /^ready$/m, "the filesystem");
