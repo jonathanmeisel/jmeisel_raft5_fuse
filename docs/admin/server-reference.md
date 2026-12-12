@@ -25,6 +25,7 @@ raft5fs-server backup list <backup options>
 raft5fs-server backup keygen <PRIVATE-KEY-FILE>
 raft5fs-server backup fetch-kv <NAME> <OUT-FILE> --backup-private-key <FILE> <backup options>
 raft5fs-server backup restore-objects <NAME> <object options> <backup options>
+raft5fs-server suite [<0|1>] <store options> <kv-seed-address>...
 ```
 
 `<kv-seed-address>` is a store node's client address, such as
@@ -117,6 +118,20 @@ group (or `admins`). See [Snapshots](snapshots.md).
 
 Credentials: `RAFT5FS_BACKUP_ACCESS_KEY` and `RAFT5FS_BACKUP_SECRET_KEY`.
 See [Backup and restore](backup-and-restore.md).
+
+`backup list` prints one backup a line, with tabs between: name, time
+(seconds since 1970), objects, object bytes, store bytes, and `old key
+(X25519)` if it is sealed to an operator key without ML-KEM.
+
+## Suite
+
+`suite` prints the lowest [suite](../architecture/encryption.md#suites)
+that the servers take for new keys, grants, labels and introductions, and
+`suite 1` sets it: 0 is X25519 alone, 1 is post-quantum. With 1, an old
+client can't share, and no one can share with an account that hasn't
+logged in with an updated client yet, or revoke a share in a folder that
+such an account has. What is stored already stays readable. `suite 0` undoes it. See
+[Move to post-quantum keys](upgrades-and-releases.md#move-to-post-quantum-keys).
 
 ## Store options
 

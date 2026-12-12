@@ -10,7 +10,7 @@ raft5fs has three things to ship, on separate paths:
 
 ## The order of an upgrade
 
-Servers and clients agree on a **protocol version** (currently 14). A
+Servers and clients agree on a **protocol version** (currently 15). A
 client that needs a newer protocol than the servers speak refuses the
 feature: "the servers are too old for ...". The web app refuses older
 servers outright. So:
@@ -20,7 +20,9 @@ servers outright. So:
 
 Older clients usually keep working against newer servers, but may lack
 features. For example, clients from before protocol 8 show signed share
-labels as `unreadable-<inode>`.
+labels as `unreadable-<inode>`. Protocol 15 is stricter: see
+[Move to post-quantum keys](#move-to-post-quantum-keys) before you release
+it.
 
 ## Before shipping: the checks
 
@@ -103,6 +105,73 @@ The workflow builds the app for the clusters in `WEB_CONFIG`, runs its
 browser tests, and refuses to publish the example config. See
 [Hosting the web app](web-app-hosting.md). Update the servers first if the
 app needs a newer protocol.
+
+## Move to post-quantum keys
+
+Protocol 15 gives accounts post-quantum keys (see
+[Encryption](../architecture/encryption.md#suites)). New accounts and
+shares get them at once. A filesystem that existed before is moved once,
+in this order. Steps 1 to 4 go together, within a few days. Step 5 can
+take days on its own.
+
+**Before you start:** once an account has moved, clients from before
+protocol 15 can't log in to it, and can't open shares sealed by it since.
+An account moves at its first login with *any* updated client, the web app
+included. So agree on a day with everyone.
+
+1. **Deploy the servers,** then release the client and the web app, as
+   above.
+2. **Update `raft5fs` on every device of every person,** and restart
+   mounts and WebDAV servers.
+3. **Each person logs in once,** in the web app or with any command, such as
+   `raft5fs whoami`. Their keys move by themselves. Others see the new keys
+   as "vouched".
+4. **Seal the shares again.** The web app does this at each login. Everyone
+   who uses only the command line runs `raft5fs reseal-grants`, until it
+   names nobody it is waiting for.
+5. **Give everything new keys.** On a native device that can stay on, for
+   each volume, someone who can write it runs:
+
+   ```sh
+   raft5fs rotate --all
+   ```
+
+   It seals all the data again: hours to days for a big volume, and the
+   buckets fill with new blocks until the old ones are collected. It can
+   be stopped and run again. Do step 3 for everyone first: a share to
+   someone with old keys is sealed the old way, and gives away the new
+   key.
+6. **Make a new operator key, and take a fresh backup** that you have
+   checked: [Replace the operator key](backup-and-restore.md#replace-the-operator-key).
+7. **Delete the old copies.** Old snapshots and backups hold shares sealed
+   the old way, and data under the keys they give:
+
+   ```sh
+   ./fsadmin.sh snapshot list        # delete those from before step 5 ended
+   ./fsadmin.sh snapshot del <NAME>
+   ./fsadmin.sh backup list          # and these backups
+   ./fsadmin.sh backup del <NAME>
+   ```
+
+   This can't be undone, and it ends the history from before. Do it only
+   once the new backup opens, and ideally once you have
+   [restored it](backup-and-restore.md#restore) on a scratch cluster. Also
+   let old versions expire if the buckets keep them.
+8. **Refuse the old sealing.** Each person runs `raft5fs suite`, deals with
+   what it lists, then `raft5fs suite 1` (the web app does it by itself
+   once nothing is left). It can't be lowered again. Then, for the whole
+   cluster:
+
+   ```sh
+   ./fsadmin.sh suite 1
+   ```
+
+9. **Compare safety codes** with each other in person or on a call, when
+   it suits. Each "vouched" key then counts as checked. See
+   [Vouched keys](../user-guide/trust.md#vouched-keys).
+
+What this can't fix: copies of the store, backups or buckets that someone
+took before. See [Threat model](../architecture/threat-model.md#if-elliptic-curves-are-broken).
 
 ## Change a search model
 

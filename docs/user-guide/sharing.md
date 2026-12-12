@@ -147,6 +147,48 @@ raft5fs keys photos --deep          # also count what below it is still under
 
 It shows versions and names only, never a key.
 
+## Post-quantum sealing
+
+Shares are sealed with keys that should hold even against a quantum
+computer (see [Encryption](../architecture/encryption.md#suites)).
+Accounts, shares and data from before that are moved once. Your
+administrator says when.
+
+1. **Update raft5fs on all your devices, then log in once.** Your account
+   gets its new keys by itself. After that, older versions of raft5fs can't
+   log in to your account.
+2. **Seal your shares again.** The web app does this at each login. On the
+   command line:
+
+   ```sh
+   raft5fs reseal-grants
+   ```
+
+   It names anyone who hasn't logged in with an updated app yet. Run it
+   again after they have.
+3. **Give your folders new keys,** once everyone you share them with has
+   done step 1:
+
+   ```sh
+   raft5fs rotate --all            # every share you can write
+   raft5fs rotate photos/2024      # or one folder
+   ```
+
+   This seals all the data again, so it takes as long as reading and
+   writing everything. If it stops, run it again: it goes on where it
+   stopped. A running mount also finishes it in the background. The web app
+   can't do this. Public links keep their addresses.
+4. **Refuse the old sealing:**
+
+   ```sh
+   raft5fs suite                   # what still uses it, and what to do about each
+   raft5fs suite 1                 # refuse it, on all your devices, for good
+   ```
+
+   It refuses to go up while a share would stop opening or could no longer
+   be revoked. `--force` raises it anyway. The web app raises it by itself
+   once nothing old is left.
+
 ## Shares in the activity log
 
 Sharing, revoking, and making or removing a public link show in the

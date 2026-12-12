@@ -63,8 +63,9 @@ later.
 | `0x06` `e/` user | A pending enrollment code's hash, and when it was issued (codes work for 14 days). |
 | `0x06` `c/` user | The account record: capabilities, kind (person or public link), who invited it, when it was made, and its quota. A public link's record also holds its maker, its folder, its expiry, and its sealed note. |
 | `0x06` `p/` user | The account's pins, sealed to the account. |
+| `0x06` `x/` user | The account's key changes since it enrolled, oldest first: the old public key, the new one, and the proof. |
 | `0x06` `v/` user | The proof of the key it enrolled with, from its invitation. |
-| `0x06` `i/` recipient `0x00` subject `0x00` introducer | One user's key, introduced to another: a time and a sealed box. |
+| `0x06` `i/` recipient `0x00` subject `0x00` introducer | One user's key, introduced to another: a time and the sealed introduction. |
 | `0x06` `q/` user | How much the user's volumes hold. |
 
 Store accounts (raft5's own) are separate: filesystem users never get
@@ -109,6 +110,7 @@ file, on each server.
 | Key | Value |
 |---|---|
 | `0x04` `next_ino` | The inode counter. |
+| `0x04` `min_suite` | The lowest [suite](encryption.md#suites) that new keys, grants, labels and introductions may use. None means 0. |
 | `0x04` `chunk_size` | The chunk size, fixed when the filesystem is created. |
 | `0x04` `object_grid` | Where hybrid files' blocks start, and how many chunks a block holds. |
 | `0x04` `encrypted` | The store format (2). A store without it, or with another value, is refused. |

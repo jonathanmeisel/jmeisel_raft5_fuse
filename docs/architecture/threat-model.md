@@ -114,6 +114,38 @@ to those who marked them.
 - An expired public link keeps its grant until revoked, and the folder
   isn't re-keyed until then.
 
+## If elliptic curves are broken
+
+Public-key sealing doesn't rest on elliptic curves alone. Suppose someone
+can break X25519, with an ordinary computer or a quantum one, and has a
+copy of the whole store, its backups and the buckets.
+
+| | Accounts and data moved to post-quantum keys | Legacy (before protocol 15, or not moved yet) |
+|---|---|---|
+| Contents, names and labels | Stay sealed: opening a grant also takes ML-KEM-768. | Readable: one grant opened gives the folder's key, and the keys of everything below it. |
+| Shares made to look as if from a pinned person | Refused once the account's floor is up: they need an ML-DSA-65 signature. In a snapshot they can still be faked, but nothing is ever written there. | Possible. |
+| An account's pins, and the links and invitations in them | Stay sealed: they don't use public-key cryptography. | Readable. |
+| A false key change for someone | Refused: it needs their hash-based key-change key. | Possible once, as a **vouched** key, which clients ask to check in person. |
+| A backup's store contents | Stay sealed, with an operator key made since protocol 15. | Readable. |
+
+Moving an account isn't enough by itself, because old copies stay as they
+were:
+
+- A grant that was ever sealed the legacy way gives the folder's key as it
+  was then. `raft5fs rotate` replaces those keys and seals the data again.
+- Old snapshots, backups and bucket versions still hold the old grants
+  and the data under the old keys. Only deleting them helps, and it
+  doesn't reach copies that someone already took.
+- A directory's name key doesn't change. Someone who got it can test
+  guesses at names there, new ones too, against the raw store.
+- The network is separate. Logins, and what the servers see anyway, are
+  only as safe as TLS's own key exchange and certificates. What clients
+  seal doesn't depend on it.
+
+[Upgrades](../admin/upgrades-and-releases.md#move-to-post-quantum-keys) has
+the steps. The symmetric parts (XChaCha20-Poly1305, SHA-256, HMAC,
+Argon2id) are not affected.
+
 ## The administrator
 
 - `token.key` lets its holder act as any user, but not read anything

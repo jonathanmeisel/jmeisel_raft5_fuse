@@ -61,6 +61,9 @@ Every command takes these. Each overrides the profile's setting (see
 | `people` | Whose keys you trust, and how each was checked. | |
 | `introducer <USER> on\|off` | Trust, or stop trusting, the keys a person checks. | [Introducers](trust.md#introducers) |
 | `prune [<PATH>...] [--all] [--dry-run] [--status]` | Re-seal folders after a revoke. | [Re-sealing](sharing.md#re-sealing-after-a-revoke) |
+| `reseal-grants` | Seal the shares you made, and the names of those you were given, again with post-quantum keys. Quick. | [Post-quantum sealing](sharing.md#post-quantum-sealing) |
+| `rotate <PATH>...\|--all` | Give folders new keys, and seal everything in them again. Takes as long as reading and writing it all. | |
+| `suite [1] [--force]` | Show what still uses the old sealing; with `1`, refuse the old sealing for good on all your devices. | |
 | `keys <PATH> [--deep]` | A file's or folder's key versions and re-seal state. Shows no key. | [Keys](sharing.md#look-at-a-folders-keys) |
 
 ## Public links

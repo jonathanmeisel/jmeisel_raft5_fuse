@@ -51,13 +51,17 @@ raft5fs forget-key bob                # forget bob's pinned key
 
 `raft5fs grant --fingerprint` pins the key while it shares.
 
+`raft5fs people` ends with the people whose keys you should still check in
+person (see [Vouched keys](#vouched-keys)).
+
 In the web app:
 
 - **Shared with me** lists shares, including those from people not
   checked yet, and checks their safety codes.
 - **People** lists whose keys you trust and how: a code read, an
   invitation, or an introduction. It marks or unmarks introducers
-  ("Trust people … checks").
+  ("Trust people … checks"). A key marked **vouched, check in person** has
+  a **Check safety code…** button (see [Vouched keys](#vouched-keys)).
 - The share dialog asks for a safety code when it needs one. The code
   input checks each word as you type it.
 
@@ -77,6 +81,33 @@ raft5fs trust bob <his new words>     # or share again with --fingerprint
 
 Then share again with him what you shared before: shares sealed to his
 old key don't open with the new one.
+
+## Vouched keys
+
+An account can also get new keys without enrolling again: its old key
+proves the new one, and your devices follow by themselves. Nothing shared
+between you stops working.
+
+This happens once to every account made before post-quantum keys, at its
+first login with an updated app. The old key was of a weaker kind, so its
+word isn't worth as much as a check. Your devices take the new key, and
+mark it **vouched**: "new key, vouched for by their old one".
+
+Nothing is urgent, but the next time you see or call that person:
+
+1. They open **My safety code** in the web app, or run `raft5fs whoami`.
+2. You compare it, in **People** → **Check safety code…**, or with:
+
+   ```sh
+   raft5fs trust bob <his twelve words>
+   ```
+
+If it doesn't match, don't use the key. Tell your administrator: someone
+may have made up the change.
+
+Everyone's safety code changes in that move, so codes written down before
+it no longer match. A later change of keys is proved by a stronger key
+that each account now has, and needs no new check.
 
 ## Invitations
 

@@ -24,17 +24,20 @@ sealed is in [Encryption](../architecture/encryption.md#backups).
 
 1. **Make a backup bucket**, not `S3_BUCKET`, ideally in another region,
    with a key that can read, write, delete and list under `BACKUP_PREFIX`.
-2. **Make the operator key pair.** The private key goes into the cluster
-   repo sealed to the CA and recovery identities only, so neither the
-   deploy identity nor the nodes can open it:
+2. **Make the operator key pair** (X25519 and ML-KEM-768, after
+   `./build.sh`):
 
    ```sh
-   k=$XDG_RUNTIME_DIR/operator.key
-   ./out/bin/raft5fs-server backup keygen $k        # writes $k and $k.pub
-   ./secrets.sh put operator/backup.key $k
-   ./secrets.sh put backup.pub $k.pub
-   shred -u $k $k.pub
+   ./secrets.sh operator                             # the private key into the cluster repo
+   ./secrets.sh operator /media/usb/raft5fs-backup.key   # or into a file, to keep offline
    ```
+
+   The public key goes to `secrets/backup.pub`. In the repo, the private
+   key is sealed to the CA and recovery identities only, so neither the
+   deploy identity nor the nodes can open it. The first form refuses
+   if those are X25519 identities (`age1...`, not `age1pq1...`), which
+   would undo the point of a post-quantum key. Keep a second copy of an
+   offline file: without the private key, no backup opens.
 
 3. **Configure:** set `BACKUP_BUCKET`, `BACKUP_ENDPOINT`, `BACKUP_REGION`
    (and `BACKUP_PATH_STYLE=yes` for MinIO) in `cluster.conf`, then:
@@ -79,6 +82,36 @@ BACKUP="--backup-endpoint https://... --backup-bucket raft5fs-backups \
 
 `--backup-prefix` (default `raft5fs-backup/`), `--backup-path-style` and
 `--backup-ca` work as their `--object-*` counterparts.
+
+## Replace the operator key
+
+Do this if the private key may have leaked, or to replace a key made
+before protocol 15, which is X25519 alone. `./fsadmin.sh backup list` marks
+the backups sealed to such a key with `old key (X25519)`, and `backup
+create` warns about it.
+
+1. Build and install servers of this version or later first: older ones
+   can't read the new public key.
+2. Make the new pair, commit, and install its public key:
+
+   ```sh
+   ./secrets.sh operator             # or with a file, as above
+   ./install.sh --all
+   ```
+
+   An earlier `operator/backup.key` is kept as
+   `operator/backup-until-<date>.key`.
+3. Take a backup, and [check that it opens](#check-that-a-backup-opens)
+   with the new key.
+
+Each backup opens only with the key it was sealed to. **Keep the old
+private key until the last backup sealed to it is gone.** If the old key
+leaked, or X25519 is the worry, those backups are the ones to delete
+(`./fsadmin.sh backup del <NAME>`), once newer ones have been checked. The
+nightly job also deletes its own beyond `BACKUP_KEEP`.
+
+By hand: `raft5fs-server backup keygen new.key`, then give the servers
+`new.key.pub`.
 
 ## Take a backup
 
@@ -130,6 +163,11 @@ eval "$(./secrets.sh show backup.env | sed 's/^/export /')"
     --backup-region "$BACKUP_REGION" --backup-prefix "$BACKUP_PREFIX"
 shred -u /dev/shm/kv.test
 ```
+
+For an older backup, use the key it was sealed to
+(`operator/backup-until-<date>.key`). "not sealed to this key" also says
+whether the backup wants an older or a newer kind of key. With the key
+kept offline, give its file to `--backup-private-key`.
 
 ## Restore
 

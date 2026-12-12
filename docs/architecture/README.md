@@ -71,7 +71,7 @@ it (see [Encryption](encryption.md)).
 Servers report their protocol version at connection. Clients check it
 before using a feature that needs servers to agree, and say "the servers
 are too old for ..." if not. The web app refuses older servers. The
-current version is 14. Versions so far added:
+current version is 15. Versions so far added:
 
 | Version | Added |
 |---|---|
@@ -88,6 +88,7 @@ current version is 14. Versions so far added:
 | 12 | claims on indexing a volume, and the owner's switch |
 | 13 | listings that carry each entry's attributes |
 | 14 | shares, revokes and public links in the activity log |
+| 15 | post-quantum key bundles, and key changes that others can follow |
 
 The constants are in `proto/src/lib.rs` (`since`).
 
