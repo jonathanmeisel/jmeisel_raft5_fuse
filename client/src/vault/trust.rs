@@ -196,9 +196,6 @@ impl Vault {
         let Some(proof) = follow_changes(user, &pinned, &served, &changes) else {
             return Ok(None);
         };
-        self.known
-            .set(user, &served)
-            .map_err(|e| FsError::new(errno::EIO, format!("cannot pin {user}'s new key: {e}")))?;
         let details = self.pin_details(user);
         let source = match proof {
             ChangeProof::KeyChangeKey => details
@@ -213,12 +210,12 @@ impl Vault {
             source,
             introducer: details.is_some_and(|d| d.introducer),
         };
-        if let Err(e) = self.merge_pins(false, &[entry], &[]).await {
-            eprintln!("trusted keys not merged with the servers' copy yet: {e}");
-        }
+        // The merge pins the key here too. Pinning it first would let another
+        // merge, or the next one if this fails, take it for a checked key.
+        self.merge_pins(false, &[entry], &[]).await?;
         // Grants from them opened as untrusted before.
         self.forget_all();
-        Ok(Some(served))
+        Ok(self.known.pinned(user).filter(|key| *key == served))
     }
 
     /// After a safety code check of `user`: records that this account

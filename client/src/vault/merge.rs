@@ -146,8 +146,10 @@ pub(super) fn merge(i: Inputs<'_>, changes: &[PinEntry]) -> Merged {
             }
         }
     }
+    // Against the servers' entry only: the same change may also be among
+    // `changes`, with a later time and without how the key was checked.
     for change in i.explicit {
-        if merged.get(&change.user).is_none_or(|e| e.at <= change.at) {
+        if before.get(&change.user).is_none_or(|e| e.at <= change.at) {
             merged.insert(change.user.clone(), change.clone());
         }
     }
@@ -463,6 +465,18 @@ mod tests {
             (bob.key.clone(), &bob.source, bob.introducer),
             (Some(k(7)), &PinSource::Checked, true)
         );
+    }
+
+    #[test]
+    fn how_a_key_was_checked_wins_over_the_bare_change_to_it() {
+        let mut case = Case::new(vec![pin("bob", 2, 10, PinSource::Checked, true)]);
+        // Pinned on this device already, so it is a bare change too, which
+        // the merge dates a second later.
+        case.local.insert("bob".into(), k(3));
+        case.explicit = vec![pin("bob", 3, NOW - 1, PinSource::Vouched, true)];
+        let merged = case.run();
+        assert_eq!(merged.entries["bob"].key, Some(k(3)));
+        assert_eq!(merged.entries["bob"].source, PinSource::Vouched);
     }
 
     #[test]
