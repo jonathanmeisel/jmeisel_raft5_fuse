@@ -7,8 +7,8 @@ use raft5fs_proto::types::{Caps, check_username};
 
 use super::{ConnectArgs, Outcome, log_in_with, runtime, show_fingerprint};
 use raft5fs_client::cli::{
-    Context, Overrides, Profile, config_dir, install_profile, password_from, profile_ca_path,
-    prompt_password, tls_from_pem,
+    Context, Overrides, Profile, check_claimed_id, config_dir, install_profile, password_from,
+    profile_ca_path, prompt_password, tls_from_pem,
 };
 use raft5fs_client::remote::{Credentials, Remote};
 
@@ -95,6 +95,10 @@ pub fn enrol(connect: &ConnectArgs, args: EnrolArgs) -> Outcome {
             "there is already a profile {name} ({}); choose another name with --profile",
             profile_path.display()
         ));
+    }
+
+    if let Some(pem) = &ca_pem {
+        check_claimed_id(&base, pem)?;
     }
 
     let password = new_password("RAFT5FS_PASSWORD", &profile.user)?;

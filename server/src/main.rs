@@ -15,7 +15,7 @@ use raft5fs_crypto::backup::BackupKeyPair;
 use raft5fs_crypto::pq::PublicKey;
 use raft5fs_objstore::http::HttpConfig;
 use raft5fs_objstore::{S3Config, S3Store};
-use raft5fs_proto::invite::{Invite, pem_to_der};
+use raft5fs_proto::invite::{Invite, pem_to_ders};
 use raft5fs_proto::types::{AccountKind, Caps};
 use raft5fs_server::auth::{DEFAULT_SESSION_TTL, Signer};
 use raft5fs_server::{
@@ -239,7 +239,10 @@ Invite options (user add, and serving: for invitations users issue):
                        a filesystem server's address, as users reach it
                        (https://...). May be given more than once.
   --invite-ca <PEM>    the CA certificate users' clients should trust for
-                       those servers.
+                       those servers. While the filesystem moves to a new
+                       CA, the file holds both: first the one that signs
+                       the servers' certificates now. Clients are told all
+                       of them, and keep them.
   --invite-server-name <NAME>
                        the name to check the servers' certificates
                        against, if not the addresses' hosts.
@@ -680,7 +683,7 @@ async fn user_command(a: Args) {
     let seeds = positional.cloned().collect();
     // Check this before a code is issued, so a mistake does not use up a
     // code.
-    let invite_ca = invite_ca(&a);
+    let invite_ca = invite_cas(&a).and_then(|cas| cas.into_iter().next());
     let client = store_client(&a, seeds).await;
     if let (Some("set"), Some(name), Some(quota)) = (command, &name, a.quota) {
         accounts::set_quota(&client, name, quota)
@@ -807,16 +810,16 @@ fn print_accounts(rows: Vec<raft5fs_proto::types::UserEntry>) {
 /// The invite options, for a server to put in the invitations that users
 /// issue, if they were given.
 fn invite_settings(a: &Args) -> Option<InviteSettings> {
-    invite_ca(a).map(|ca| InviteSettings {
+    invite_cas(a).map(|cas| InviteSettings {
         servers: a.invite_servers.clone(),
         tls_server_name: a.invite_server_name.clone(),
-        ca,
+        cas,
     })
 }
 
-/// The CA certificate from the invite options, in DER, if invitations were
+/// The CA certificates from the invite options, in DER, if invitations were
 /// asked for. It first checks that all the invite options were given.
-fn invite_ca(a: &Args) -> Option<Vec<u8>> {
+fn invite_cas(a: &Args) -> Option<Vec<Vec<u8>>> {
     let asked = !a.invite_servers.is_empty() || a.invite_ca.is_some();
     if !asked {
         if a.invite_server_name.is_some() {
@@ -837,7 +840,7 @@ fn invite_ca(a: &Args) -> Option<Vec<u8>> {
     }
     let pem = String::from_utf8(read_file(path))
         .unwrap_or_else(|_| fail(format!("{path} isn't a PEM certificate")));
-    Some(pem_to_der(&pem).unwrap_or_else(|e| fail(format!("{path}: {e}"))))
+    Some(pem_to_ders(&pem).unwrap_or_else(|e| fail(format!("{path}: {e}"))))
 }
 
 async fn snapshot_command(a: Args) {

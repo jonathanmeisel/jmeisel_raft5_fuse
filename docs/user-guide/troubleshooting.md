@@ -12,6 +12,9 @@
 | "<user>'s invitation has expired" | Invitations work for 14 days. Ask for a new one. |
 | "which profile?" | There is more than one profile. Give `--profile` (`raft5fs profile list`). |
 | "refusing to log in without TLS" / "only https:// addresses" | Give `--ca` and `https://` addresses. `--insecure-plaintext` with `http://` is only for throwaway setups. |
+| "invalid peer certificate: UnknownIssuer" | This device doesn't trust the servers' certificate. Most likely it was off while the filesystem moved to a new CA. Get the new `fs-ca.pem` from your administrator, in a way you trust, and run `raft5fs profile set-ca fs-ca.pem`. If nobody changed anything, someone may be posing as the server: ask first. |
+| "learned the filesystem's new CA certificate from its servers" | Nothing to do. Restart any mount or WebDAV server that was already running. |
+| "this says it is for the filesystem that profile <name> uses, but with a CA certificate that <name> doesn't trust" | The invitation or profile line may be a fake. Run `raft5fs whoami --profile <name>` first, to learn a new CA from the servers themselves, then try again. |
 | "... known_keys is no longer read" | Pins used to be one file for every filesystem. Move each pin into the file for its filesystem (see [Trusting keys](trust.md#pins-on-every-device)), then remove the old file. |
 
 ## Files

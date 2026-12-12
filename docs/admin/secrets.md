@@ -50,7 +50,7 @@ the path of yours in its place.
 |---|---|---|---|
 | `internal-ca.pem`, `internal-ca.key.sops`, `internal-ca.srl` | The store's own CA, for mTLS between nodes, and from the filesystem servers and the admin shell to the store. Nothing outside the cluster sees it. | CA | `.pem` on every node |
 | `nodes/<node>.pem`, `nodes/<node>.key.sops` | Each node's certificate, for its WireGuard address, signed by `internal-ca`. Used as the store node, by the filesystem server logging in to the store, and by the admin shell. | deploy | that node |
-| `fs-ca.pem`, `fs-ca.key.sops`, `fs-ca.srl` | The CA for the filesystem servers' public port. Users trust `fs-ca.pem`: it is in their invitations and profiles. | CA | `.pem` on every node |
+| `fs-ca.pem`, `fs-ca.key.sops`, `fs-ca.srl` | The CA for the filesystem servers' public port. Users trust `fs-ca.pem`: it is in their invitations and profiles. While it is being [replaced](changing-algorithms.md#7-a-new-fs-ca), also `fs-ca.next.pem` (with `operator/fs-ca-next.key.sops`), then `fs-ca.prev.pem`. | CA | the `.pem`s, as one file, on every node |
 | `fs.pem`, `fs.key.sops`, `fs.san` | The filesystem servers' certificate, covering every node's public name and IP (`fs.san` records which). | deploy | every node |
 | `internal-ca.prev.pem` | Only during a CA change (`certs.sh new-ca`): the old store CA, still trusted. | — | every node, with `internal-ca.pem` |
 | `wg/<node>.key.sops`, `wg/<node>.pub` | Each node's WireGuard key pair. | deploy | that node's `wg0.conf`, and its peers' |

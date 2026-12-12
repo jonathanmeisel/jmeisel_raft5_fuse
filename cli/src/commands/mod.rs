@@ -285,7 +285,7 @@ impl SessionArgs {
         let password = password_from("RAFT5FS_PASSWORD", &format!("password for {}: ", ctx.user))
             .map_err(|e| format!("cannot read a password: {e}"))?;
         let mut config = SessionConfig::new(ctx.servers.clone(), ctx.credentials(password));
-        config.tls = ctx.tls.clone();
+        config.tls = runtime().block_on(ctx.lasting_tls());
         config.known_keys = Some(known_keys);
         config.write_buffering = !self.no_write_buffer;
         if let Some(bytes) = cache_bytes {
@@ -339,6 +339,9 @@ fn log_in_with(runtime: &Runtime, ctx: &Context, password: String) -> Result<Vau
             ctx.tls.clone(),
         ))
         .map_err(|e| format!("cannot log in: {e}"))?;
+    if let Err(e) = runtime.block_on(ctx.learn_cas(remote.cas())) {
+        eprintln!("warning: {e}");
+    }
     let vault = Vault::new(Arc::new(remote))
         .map_err(|e| e.to_string())?
         .with_known_keys(ctx.known_keys()?);

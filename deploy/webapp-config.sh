@@ -17,6 +17,9 @@ die() {
     exit 1
 }
 
+# shellcheck source=fs-id.sh
+. "$(dirname "$0")/fs-id.sh"
+
 if (($# == 0)); then
     [[ -n ${RAFT5FS_CLUSTER:-} ]] ||
         die "set RAFT5FS_CLUSTER to a cluster's directory, or name the directories"
@@ -48,7 +51,7 @@ entry() {
         servers+="${servers:+,}\"https://$public_name:${WEB_PORT:-27061}\""
     done <<<"$NODES"
     [[ -f $dir/secrets/fs-ca.pem ]] || die "$name: no secrets/fs-ca.pem (run ./certs.sh)"
-    fs_id=$(openssl x509 -in "$dir/secrets/fs-ca.pem" -outform der | sha256sum | cut -c1-16)
+    fs_id=$(fs_id "$dir/secrets/fs-ca.pem")
     # Where the servers' signed URLs for blocks point.
     if [[ -n ${S3_BUCKET:-} ]]; then
         if [[ ${S3_PATH_STYLE:-no} == yes ]]; then

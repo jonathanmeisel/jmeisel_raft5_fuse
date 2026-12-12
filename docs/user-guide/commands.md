@@ -39,6 +39,7 @@ Every command takes these. Each overrides the profile's setting (see
 | `profile show [<NAME>]` | Show a profile. | |
 | `profile export` | Print the profile as one line, for another device. | [Another device](getting-started.md#use-the-account-on-another-device) |
 | `profile import <LINE> [--name <NAME>]` | Make a profile from that line. | |
+| `profile set-ca <FILE> [--name <NAME>]` | Trust a new CA certificate for the profile's servers. Only for a device that was off while the filesystem changed its CA; the others learn it by themselves. | [Troubleshooting](troubleshooting.md) |
 
 ## Opening the filesystem
 

@@ -351,6 +351,11 @@ message HelloResponse {
   // The server's protocol version (`raft5fs_proto::PROTOCOL`). 0 from
   // servers made before it was sent.
   uint32 protocol = 4;
+  // The CA certificates (DER) to trust for these servers, if they know
+  // them: first the one that signs their certificates now, then any that
+  // will or did, while the filesystem moves from one CA to another. Native
+  // clients keep this list, so the move needs nothing from users.
+  repeated bytes cas = 5;
 }
 
 // From chunk `from_index` up, a hybrid file stores its chunks `per_block`

@@ -224,6 +224,8 @@ pub struct Remote {
     batch_bytes: u64,
     /// The protocol version that the server said hello with.
     protocol: u32,
+    /// The CA certificates that the server said hello with (DER).
+    cas: Vec<Vec<u8>>,
     /// How hybrid files group chunks into blocks, if the filesystem keeps
     /// data in object storage.
     grid: Option<ObjectGrid>,
@@ -377,6 +379,17 @@ impl Remote {
         Ok(remote)
     }
 
+    /// The CA certificates (DER) that the servers say to trust for them
+    /// (`HelloResponse.cas`), without logging in. Fails if none of
+    /// `addresses` answers with a certificate that `tls` trusts.
+    pub async fn served_cas(
+        addresses: &[String],
+        credentials: Credentials,
+        tls: Option<ClientTlsConfig>,
+    ) -> Result<Vec<Vec<u8>>, String> {
+        Ok(Self::dial(addresses, credentials, tls).await?.cas)
+    }
+
     /// Connects and says hello, without logging in.
     async fn dial(
         addresses: &[String],
@@ -429,6 +442,7 @@ impl Remote {
             chunk_size: 0,
             batch_bytes: 0,
             protocol: 0,
+            cas: Vec::new(),
             grid: None,
             objects,
             objects_ok: true,
@@ -444,6 +458,7 @@ impl Remote {
         remote.chunk_size = hello.chunk_size;
         remote.batch_bytes = hello.batch_bytes;
         remote.protocol = hello.protocol;
+        remote.cas = hello.cas;
         remote.grid = hello
             .grid
             .map(ObjectGrid::try_from)
@@ -690,6 +705,7 @@ impl Remote {
             chunk_size: self.chunk_size,
             batch_bytes: self.batch_bytes,
             protocol: self.protocol,
+            cas: self.cas.clone(),
             grid: self.grid,
             objects: self.objects.clone(),
             objects_ok: self.objects_ok,
@@ -847,6 +863,12 @@ impl Remote {
     /// `raft5fs_proto::PROTOCOL`); 0 for a server too old to say.
     pub fn protocol(&self) -> u32 {
         self.protocol
+    }
+
+    /// The CA certificates (DER) that the server said to trust for these
+    /// servers. Empty if it doesn't know them.
+    pub fn cas(&self) -> &[Vec<u8>] {
+        &self.cas
     }
 
     pub fn batch_bytes(&self) -> u64 {

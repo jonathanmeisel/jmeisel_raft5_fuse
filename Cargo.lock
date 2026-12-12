@@ -3791,6 +3791,7 @@ dependencies = [
  "raft5fs-proto",
  "raft5fs-testkit",
  "raft5fs-wire",
+ "rcgen",
  "reqwest",
  "rustls",
  "serde",

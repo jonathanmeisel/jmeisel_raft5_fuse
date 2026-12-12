@@ -26,6 +26,17 @@
 #   ./certs.sh new-ca --finish
 #                       stop trusting the old internal CA, once every node
 #                       has a certificate from the new one.
+#   ./certs.sh new-ca fs-ca
+#                       start moving the users' devices to a new fs-ca. The
+#                       servers tell each device that connects about it.
+#                       Nothing else changes yet.
+#   ./certs.sh new-ca fs-ca --switch
+#                       give the servers a certificate from the new fs-ca,
+#                       once every device has connected since. One that
+#                       hasn't can't connect after this, until its user runs
+#                       raft5fs profile set-ca.
+#   ./certs.sh new-ca fs-ca --finish
+#                       tell devices to stop trusting the old fs-ca.
 #
 # New CAs get CERT_KEY's key type (cluster.conf): ml-dsa-65 unless set.
 # A certificate gets the key type of the CA that signs it.
@@ -48,13 +59,16 @@ case ${1:-} in
 renew) renew=true ;;
 rotate-wg | rotate-secrets) action=$1 ;;
 new-ca)
-    case ${2:-} in
-    "") action="new-ca" ;;
-    --finish) action="finish-ca" ;;
-    *) die "usage: certs.sh new-ca [--finish]" ;;
+    case "${2:-} ${3:-}" in
+    " ") action="new-ca" ;;
+    "--finish ") action="finish-ca" ;;
+    "fs-ca ") action="new-fs-ca" ;;
+    "fs-ca --switch") action="switch-fs-ca" ;;
+    "fs-ca --finish") action="finish-fs-ca" ;;
+    *) die "usage: certs.sh new-ca [--finish] | new-ca fs-ca [--switch | --finish]" ;;
     esac
     ;;
-*) die "usage: certs.sh [renew | rotate-wg | rotate-secrets | new-ca [--finish]]" ;;
+*) die "usage: certs.sh [renew | rotate-wg | rotate-secrets | new-ca ...]" ;;
 esac
 CERT_KEY=${CERT_KEY:-ml-dsa-65}
 
@@ -103,16 +117,18 @@ secret() {
     echo "made $(shown "$file")"
 }
 
-# A self-signed CA, of CERT_KEY's type, made one time.
+# A self-signed CA with common name $2, of CERT_KEY's type, made one time:
+# $1.pem, and its key $3.key (by default $1.key).
 ca() {
-    local name=$1 cn=$2
+    local name=$1 cn=$2 key=${3:-$1}
     [[ -f $SECRETS/$name.pem ]] && return
+    mkdir -p "$(dirname "$SECRETS/$key")"
     newkey "$CERT_KEY"
     openssl req -x509 -newkey "${NEWKEY[@]}" -nodes \
         -days 3650 -subj "/CN=$cn" \
         -addext "basicConstraints=critical,CA:TRUE" \
         -addext "keyUsage=critical,keyCertSign,cRLSign" \
-        -keyout "$SECRETS/$name.key" -out "$SECRETS/$name.pem" 2>/dev/null
+        -keyout "$SECRETS/$key.key" -out "$SECRETS/$name.pem" 2>/dev/null
     echo "made $(shown "$SECRETS/$name.pem") ($CERT_KEY)"
 }
 
@@ -162,7 +178,59 @@ every_node_has_new_cert() {
     done
 }
 
+# Whether every node tells users' devices about fs-ca.next.pem.
+every_node_announces_next_fs_ca() {
+    local node installed next
+    next=$(cat "$SECRETS/fs-ca.next.pem")
+    for node in $(node_names); do
+        installed=$(as_root "$node" cat /etc/raft5fs/fs-ca.pem) ||
+            die "can't read $node's /etc/raft5fs/fs-ca.pem"
+        [[ $installed == *"$next"* ]] || return 1
+    done
+}
+
+# Whether every node serves with a certificate from fs-ca.pem.
+every_node_has_new_fs_cert() {
+    local node cert
+    for node in $(node_names); do
+        cert=$(as_root "$node" cat /etc/raft5fs/fs.pem) ||
+            die "can't read $node's /etc/raft5fs/fs.pem"
+        openssl verify -CAfile "$SECRETS/fs-ca.pem" <(echo "$cert") >/dev/null 2>&1 ||
+            return 1
+    done
+}
+
+# The next fs-ca's key, until it becomes fs-ca.key. Under operator/, which
+# .sops.yaml already seals to the offline CA identity only.
+NEXT_KEY=operator/fs-ca-next
+
 case $action in
+new-fs-ca)
+    [[ ! -f $SECRETS/fs-ca.next.pem && ! -f $SECRETS/fs-ca.prev.pem ]] ||
+        die "a change of fs-ca is already under way: go on with --switch or --finish"
+    # It names the filesystem's id, so everything filed under the id stays
+    # valid: users' trusted keys, public links, and the web app's config.
+    ca fs-ca.next "raft5fs CA $(fs_id "$SECRETS/fs-ca.pem")" "$NEXT_KEY"
+    ;;
+switch-fs-ca)
+    [[ -f $SECRETS/fs-ca.next.pem ]] || die "start with ./certs.sh new-ca fs-ca"
+    [[ -f $SECRETS/$NEXT_KEY.key ]] ||
+        die "issuing secrets/fs.pem needs the CA identity: eval \"\$(./unlock --ca <file>)\""
+    every_node_announces_next_fs_ca ||
+        die "a node doesn't tell devices about the new fs-ca yet: ./install.sh --all first"
+    mv "$SECRETS/fs-ca.pem" "$SECRETS/fs-ca.prev.pem"
+    mv "$SECRETS/fs-ca.next.pem" "$SECRETS/fs-ca.pem"
+    mv "$SECRETS/$NEXT_KEY.key" "$SECRETS/fs-ca.key"
+    rm -f "$SECRETS/fs.pem"
+    echo "the old fs-ca is now fs-ca.prev.pem: still trusted by devices, no longer signing"
+    ;;
+finish-fs-ca)
+    [[ -f $SECRETS/fs-ca.prev.pem ]] || die "no change of fs-ca has reached --switch"
+    every_node_has_new_fs_cert ||
+        die "a node still has a certificate from the old fs-ca: ./install.sh --all first"
+    rm -f "$SECRETS/fs-ca.prev.pem" "$STORE/fs-ca.prev.pem"
+    echo "devices will stop trusting the old fs-ca"
+    ;;
 rotate-wg)
     rm -f "$SECRETS"/wg/*.key "$SECRETS"/wg/*.pub
     echo "removed the WireGuard keys; making new ones"
@@ -192,7 +260,8 @@ if $renew && [[ -f $SECRETS/internal-ca.prev.pem ]]; then
 fi
 
 ca internal-ca "raft5fs internal CA"
-ca fs-ca "raft5fs CA"
+# A CA that names the filesystem's id can be replaced (new-ca fs-ca).
+ca fs-ca "raft5fs CA $(openssl rand -hex 8)"
 
 # The store's token-signing secret, and the filesystem servers' session key.
 # Each one is the same on every node.
@@ -237,8 +306,12 @@ leaf "$SECRETS/fs" fs-ca raft5fs "$san" serverAuth
 echo "$san" >"$SECRETS/fs.san"
 
 seal_secrets
+# Only once the new files are in the cluster repo.
+if [[ $action == switch-fs-ca ]]; then
+    rm -f "$STORE/fs-ca.next.pem" "$STORE/$NEXT_KEY.key.sops"
+fi
 echo
-if ((SEALED)) || [[ $action == finish-ca ]]; then
+if ((SEALED)) || [[ $action == finish-ca || $action == finish-fs-ca ]]; then
     echo "commit and push the cluster repo ($CLUSTER)."
 else
     echo "nothing to make or renew."
@@ -253,6 +326,15 @@ new-ca)
         "./install.sh --all (every node gets a certificate from the new CA)," \
         "./certs.sh new-ca --finish, ./install.sh --all."
     ;;
-finish-ca) echo "then: ./install.sh --all." ;;
+finish-ca | finish-fs-ca) echo "then: ./install.sh --all." ;;
+new-fs-ca)
+    echo "then: ./install.sh --all. Each device learns the new fs-ca the next" \
+        "time it connects. Once every device of every user has, with raft5fs" \
+        "0.2.0 or later: ./certs.sh new-ca fs-ca --switch."
+    ;;
+switch-fs-ca)
+    echo "then: ./install.sh --all, ./certs.sh new-ca fs-ca --finish, and" \
+        "./install.sh --all."
+    ;;
 esac
 echo "users mount with --ca fs-ca.pem: $STORE/fs-ca.pem"

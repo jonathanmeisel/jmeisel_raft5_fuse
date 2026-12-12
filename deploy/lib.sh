@@ -16,6 +16,8 @@ DEPLOY=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$DEPLOY/.." && pwd)
 # shellcheck disable=SC2034
 OUT=$DEPLOY/out
+# shellcheck source=fs-id.sh
+. "$DEPLOY/fs-id.sh"
 
 die() {
     echo "$(basename "$0"): $*" >&2

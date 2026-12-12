@@ -6,8 +6,8 @@ curves: it assumes X25519 (and elliptic-curve signatures) could be broken
 by ordinary computers, not only by a future quantum computer.
 
 Users' own keys (accounts, grants, backups' data keys) are described in
-[Encryption](../architecture/encryption.md). Moving those to post-quantum
-algorithms needs a new protocol version, and isn't covered here.
+[Encryption](../architecture/encryption.md). To move those, see
+[Move to post-quantum keys](upgrades-and-releases.md#move-to-post-quantum-keys).
 
 ## The keys
 
@@ -15,15 +15,15 @@ algorithms needs a new protocol version, and isn't covered here.
 |---|---|---|
 | TLS key exchange, every port | X25519MLKEM768 first, X25519 for peers that lack it | Automatic with current builds of both repos. [Step 1](#1-post-quantum-tls). |
 | Internal CA and node certificates (store mTLS) | ML-DSA-65 or ECDSA P-256 (`CERT_KEY` when the CA was made) | `./certs.sh new-ca`. [Step 5](#5-a-new-internal-ca). |
-| `fs-ca` and `fs.pem` (the native port) | as when made | Not yet: users' profiles and the filesystem's id depend on `fs-ca.pem`. |
+| `fs-ca` and `fs.pem` (the native port) | ML-DSA-65 or ECDSA P-256 (`CERT_KEY` when the CA was made) | `./certs.sh new-ca fs-ca`, with every user's devices following. [Step 7](#7-a-new-fs-ca). |
 | Web port certificate | Let's Encrypt's choice | Nothing to do. |
 | WireGuard | Curve25519, with a preshared key per pair of nodes | `./certs.sh rotate-wg`. [Step 3](#3-wireguard-preshared-keys-and-new-secrets). |
 | age identities (the cluster repo) | X25519, or ML-KEM-768 + X25519 (`age1pq1...`) | New identities. [Step 2](#2-post-quantum-age-identities). |
 | `jwt.secret`, `token.key` | HMAC-SHA-256 | `./certs.sh rotate-secrets`. [Step 3](#3-wireguard-preshared-keys-and-new-secrets). |
 | `store.pw`, `admin.pw` | passwords | raft5 has no command to change one. See [Store passwords](#store-passwords). |
 | Bucket keys (`s3.env`, `backup.env`) | the provider's (HMAC) | New keys from the provider. [Step 4](#4-bucket-keys). |
-| SSH | the node's OpenSSH | [Step 6](#6-ssh). |
-| Operator backup key | X25519 | Not yet: it needs the new protocol too. |
+| SSH: key exchange, host keys, your login key | the node's OpenSSH; your key's type | [Step 6](#6-ssh). |
+| Operator backup key | X25519, or ML-KEM-768 + X25519 | `./secrets.sh operator`. [Replace the operator key](backup-and-restore.md#replace-the-operator-key). |
 
 The symmetric keys (HMAC, the passwords, preshared keys) are already
 post-quantum safe. They're changed only because old copies of them may
@@ -31,8 +31,10 @@ have leaked.
 
 ## Moving a cluster off elliptic curves
 
-Do the steps in order. Steps 2 and 3 go together: new secrets should only
-ever be sealed to the new identities.
+Do the steps in order, except that a new SSH login key ([step 6](#6-ssh))
+is best made first: someone who can break the old one can log in and read
+whatever the other steps install. Steps 2 and 3 go together: new secrets
+should only ever be sealed to the new identities.
 
 ### 1. Post-quantum TLS
 
@@ -44,6 +46,10 @@ git -C "$RAFT5_REPO" pull          # the store's repository, cluster.conf's RAFT
 ./build.sh
 ./install.sh --all
 ```
+
+The scripts refuse to install on a cluster with no WireGuard preshared
+keys. If yours has none yet, run `./certs.sh` before this, and
+`./install.sh --no-check --all` instead (step 3 says why).
 
 Check that a node offers the hybrid exchange (OpenSSL 3.5 or later):
 
@@ -142,7 +148,8 @@ Commit after each `certs.sh`. Each one checks that the previous install
 reached every node (over SSH), and refuses if not, because a node that
 trusts only one CA can't talk to a node with a certificate from the
 other. A certificate always gets its CA's key type, so `renew` also gives
-`fs.pem` a new certificate of `fs-ca`'s type, unchanged.
+`fs.pem` a new certificate of `fs-ca`'s type. [Step 7](#7-a-new-fs-ca)
+replaces `fs-ca` itself.
 
 ### 6. SSH
 
@@ -155,9 +162,69 @@ doesn't. Check a login:
 ssh -v <admin user>@<node> true 2>&1 | grep "kex: algorithm"
 ```
 
-It should name `mlkem768x25519-sha256` or `sntrup761x25519-sha512`. The
-login keys (Ed25519) matter only against someone who interferes as you
-log in, not against recorded traffic.
+It should name `mlkem768x25519-sha256` or `sntrup761x25519-sha512`.
+
+**Your login key** is separate. Breaking an Ed25519 or ECDSA key turns its
+public half into the private one, and so into an admin login on every node.
+Recorded sessions stay secret, but a key that can be broken must go.
+
+- **OpenSSH 10.6 or later on every node and on your machine:**
+  `ssh-keygen -t mldsa44-ed25519`. It holds if either half does. Check a
+  node with `sudo sshd -T | grep -i ssh-mldsa44-ed25519`.
+- **Older** (Ubuntu up to 26.10): `ssh-keygen -t rsa -b 4096`. RSA doesn't
+  rest on elliptic curves, but a quantum computer would break it. Change it
+  once the nodes have OpenSSH 10.6.
+
+Add the new key to the cluster's `authorized_keys`, `./install.sh --all`,
+and log in to every node with it alone
+(`ssh -F none -o IdentitiesOnly=yes -i <key> <admin user>@<node>`). Only
+then remove the old key's line, and install again. Any weaker key left in
+the file is still a way in.
+
+**Host keys:** to not accept an elliptic-curve one, set `HostKeyAlgorithms`
+for the nodes in `~/.ssh/config`, to `rsa-sha2-512` or, where the nodes have
+such a key, `ssh-mldsa44-ed25519`. Check the fingerprints first, over a login
+you trust.
+
+### 7. A new fs-ca
+
+Native clients know the servers by `fs-ca`. Someone who can break its key
+could pose as a server to them, take over logins, and test password guesses.
+The browser doesn't use it.
+
+The new CA names the filesystem's id, so trusted keys, public links and the
+web app's config stay valid. Each device learns the new CA from the servers,
+over a connection that the old one still vouches for. Do it before the old
+key can be broken: later, the devices could be told a false one.
+
+It needs raft5fs 0.2.0 or later on the servers and on every native device,
+and OpenSSL 3.5 or later on your machine.
+
+```sh
+eval "$(./unlock --ca /media/usb/ca.age)"
+./certs.sh new-ca fs-ca            # make it; the servers announce it
+./install.sh --all
+```
+
+Now each device of each user connects once: any command, such as
+`raft5fs whoami`, prints "learned the filesystem's new CA certificate".
+Restart mounts and WebDAV servers too, or they stop connecting after the
+next step. Browsers need nothing. Wait for everyone, then:
+
+```sh
+./certs.sh new-ca fs-ca --switch   # the servers' certificate comes from it
+./install.sh --all
+./certs.sh new-ca fs-ca --finish   # devices stop trusting the old one
+./install.sh --all
+```
+
+Commit after each `certs.sh`. `--switch` and `--finish` refuse until the
+install before them has reached every node, but they can't tell which devices
+have connected. A device that missed the switch says the certificate isn't
+trusted. Send its user `secrets/fs-ca.pem` (it isn't secret, but they must
+know it is from you) for `raft5fs profile set-ca fs-ca.pem`. Invitations
+and `raft5fs profile export` lines made before the switch stop working: make
+new ones.
 
 ## Store passwords
 

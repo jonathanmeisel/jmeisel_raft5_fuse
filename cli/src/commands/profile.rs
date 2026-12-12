@@ -1,9 +1,12 @@
 //! `raft5fs profile`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use raft5fs_client::cli::{Profile, ca_id, config_dir, default_known_keys, install_profile};
+use raft5fs_client::cli::{
+    Profile, ca_id, check_claimed_id, config_dir, default_known_keys, install_profile,
+    set_profile_ca,
+};
 use raft5fs_client::vault::KnownKeys;
 use raft5fs_crypto::identity::PublicKey;
 use raft5fs_proto::invite::{der_to_pem, pem_to_der};
@@ -27,6 +30,16 @@ pub enum ProfileCommand {
     Import {
         line: String,
         /// The profile's name (by default, the account's).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Trust the CA certificate in FILE for a profile's servers, instead of
+    /// the one it has. Only for a device that was off while the filesystem
+    /// moved to a new CA: the others learn it by themselves. Get the file
+    /// from whoever runs the filesystem, in a way that you trust.
+    SetCa {
+        file: PathBuf,
+        /// The profile (by default, the only one).
         #[arg(long)]
         name: Option<String>,
     },
@@ -77,6 +90,7 @@ fn import(base: &Path, line: &str, name: Option<String>) -> Outcome {
     let link = Link::decode(line)?;
     let name = name.unwrap_or(link.user.clone());
     let pem = der_to_pem(&link.ca);
+    check_claimed_id(base, pem.as_bytes())?;
     let profile = Profile {
         user: link.user.clone(),
         servers: link.servers.clone(),
@@ -132,6 +146,13 @@ pub fn run(command: ProfileCommand) -> Outcome {
             println!("{}", export(&base, &chosen(&names, name)?)?);
         }
         ProfileCommand::Import { line, name } => return import(&base, &line, name),
+        ProfileCommand::SetCa { file, name } => {
+            let name = chosen(&names, name)?;
+            let pem =
+                std::fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+            set_profile_ca(&base, &name, &pem)?;
+            println!("profile {name} trusts the new CA certificate; check with `raft5fs whoami`");
+        }
         ProfileCommand::List => {
             if names.is_empty() {
                 println!("no profiles yet: `raft5fs enrol` makes one");

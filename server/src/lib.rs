@@ -108,8 +108,10 @@ impl Store {
 pub struct InviteSettings {
     pub servers: Vec<String>,
     pub tls_server_name: Option<String>,
-    /// The CA certificate, in DER.
-    pub ca: Vec<u8>,
+    /// The CA certificates to trust for the servers, in DER. The first
+    /// signs their certificates now, and goes into invitations. Clients are
+    /// told all of them at hello.
+    pub cas: Vec<Vec<u8>>,
 }
 
 pub struct FsService {
@@ -138,7 +140,7 @@ impl FsService {
                 code: code.clone(),
                 servers: i.servers.clone(),
                 tls_server_name: i.tls_server_name.clone(),
-                ca: i.ca.clone(),
+                ca: i.cas.first().cloned().unwrap_or_default(),
                 // The inviter's client adds its own.
                 introduction: None,
             }
@@ -424,6 +426,10 @@ impl Fs for FsService {
             batch_bytes: batch_bytes(chunk_size),
             grid: self.core.object_grid().map(Into::into),
             protocol: self.protocol,
+            cas: self
+                .invites
+                .as_ref()
+                .map_or_else(Vec::new, |i| i.cas.clone()),
         }))
     }
 

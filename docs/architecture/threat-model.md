@@ -140,7 +140,9 @@ were:
   guesses at names there, new ones too, against the raw store.
 - The network is separate. Logins, and what the servers see anyway, are
   only as safe as TLS's own key exchange and certificates. What clients
-  seal doesn't depend on it.
+  seal doesn't depend on it. The native port's certificate is post-quantum
+  once the cluster has [a new fs-ca](../admin/changing-algorithms.md#7-a-new-fs-ca);
+  the web port's depends on Let's Encrypt and browsers.
 
 [Upgrades](../admin/upgrades-and-releases.md#move-to-post-quantum-keys) has
 the steps. The symmetric parts (XChaCha20-Poly1305, SHA-256, HMAC,

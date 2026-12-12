@@ -142,8 +142,16 @@ render() {
     done
     cp "$SECRETS/jwt.secret" "$dir/raft5/"
     cp "$SECRETS/fs.pem" "$SECRETS/fs.key" "$SECRETS/token.key" "$dir/raft5fs/"
-    # Public: it goes into users' invitations.
+    # Public: it goes into users' invitations, and devices learn it. During
+    # a change of fs-ca (certs.sh new-ca fs-ca) it holds both CAs, the one
+    # that signed fs.pem first.
     cp "$SECRETS/fs-ca.pem" "$dir/raft5fs/"
+    local other
+    for other in next prev; do
+        if [[ -f $SECRETS/fs-ca.$other.pem ]]; then
+            cat "$SECRETS/fs-ca.$other.pem" >>"$dir/raft5fs/fs-ca.pem"
+        fi
+    done
     echo "RAFT5FS_STORE_PASSWORD=$(cat "$SECRETS/store.pw")" >"$dir/raft5fs/store.env"
     if [[ -n ${S3_BUCKET:-} ]]; then
         grep -E '^RAFT5FS_OBJECT_(ACCESS|SECRET)_KEY=' "$SECRETS/s3.env" >>"$dir/raft5fs/store.env"

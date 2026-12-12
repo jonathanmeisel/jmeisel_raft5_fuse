@@ -170,6 +170,11 @@ included. So agree on a day with everyone.
    it suits. Each "vouched" key then counts as checked. See
    [Vouched keys](../user-guide/trust.md#vouched-keys).
 
+10. **Replace `fs-ca`**, by which native clients know the servers, if it is
+    an elliptic-curve one: [A new fs-ca](changing-algorithms.md#7-a-new-fs-ca).
+    Make the new one before step 2, and each device learns it when its user
+    logs in for step 3.
+
 What this can't fix: copies of the store, backups or buckets that someone
 took before. See [Threat model](../architecture/threat-model.md#if-elliptic-curves-are-broken).
 

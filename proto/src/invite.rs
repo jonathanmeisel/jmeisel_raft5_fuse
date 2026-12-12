@@ -157,6 +157,20 @@ impl Invite {
     }
 }
 
+/// The DER of every certificate in `pem`, in order. Fails if there is none.
+pub fn pem_to_ders(pem: &str) -> Result<Vec<Vec<u8>>, String> {
+    let end = "-----END CERTIFICATE-----";
+    let mut ders = vec![pem_to_der(pem)?];
+    let mut rest = pem;
+    while let Some(stop) = rest.find(end) {
+        rest = &rest[stop + end.len()..];
+        if rest.contains("-----BEGIN CERTIFICATE-----") {
+            ders.push(pem_to_der(rest)?);
+        }
+    }
+    Ok(ders)
+}
+
 /// The DER of the first certificate in `pem`.
 pub fn pem_to_der(pem: &str) -> Result<Vec<u8>, String> {
     let begin = "-----BEGIN CERTIFICATE-----";
@@ -284,5 +298,8 @@ mod tests {
         assert_eq!(pem_to_der(&pem).unwrap(), der);
         assert_eq!(pem_to_der(&format!("junk\n{pem}more")).unwrap(), der);
         assert!(pem_to_der("nothing").is_err());
+        let two = format!("{pem}between\n{}", der_to_pem(&[9, 8, 7]));
+        assert_eq!(pem_to_ders(&two).unwrap(), [der, vec![9, 8, 7]]);
+        assert!(pem_to_ders("nothing").is_err());
     }
 }

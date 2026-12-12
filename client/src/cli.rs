@@ -10,9 +10,12 @@
 //!
 //! **Where trust is kept** comes from the user's own CA certificate, never
 //! from a server. Pins of other users' keys (`KnownKeys`) are kept for each
-//! filesystem, in `~/.config/raft5fs/filesystems/<CA id>/known_keys`, where
-//! the CA id is a hash of the certificate. If a server could choose a
-//! client's pin file, it could make the client start an empty one.
+//! filesystem, in `~/.config/raft5fs/filesystems/<id>/known_keys`, where the
+//! id comes from the certificate (`crate::fs_id`). If a server could choose
+//! a client's pin file, it could make the client start an empty one.
+//!
+//! **A new CA** reaches a profile from servers that it already trusts, and
+//! only if it is for the same filesystem (`Context::learn_cas`).
 
 use std::env;
 use std::io::{BufRead, Write};
@@ -21,12 +24,12 @@ use std::path::{Path, PathBuf};
 
 use raft5fs_crypto::password::KdfParams;
 use raft5fs_objstore::http::HttpConfig;
-use raft5fs_proto::invite::pem_to_der;
+use raft5fs_proto::invite::{der_to_pem, pem_to_ders};
 use raft5fs_proto::types::check_username;
 use serde::{Deserialize, Serialize};
 use tonic::transport::{Certificate, ClientTlsConfig};
 
-use crate::remote::Credentials;
+use crate::remote::{Credentials, Remote};
 use crate::vault::KnownKeys;
 
 /// Reads a password from the terminal without echo, after it shows
@@ -136,12 +139,69 @@ pub fn write_new_private(file: &Path, contents: &[u8]) -> std::io::Result<()> {
     f.write_all(contents)
 }
 
-/// The first 16 hex digits of the SHA-256 of `bytes`.
-/// The name of a filesystem here: a hash of the CA certificate that its
-/// servers chain to (`pem`, as the user has it). See `crate::fs_id`.
-pub fn ca_id(pem: &[u8]) -> Result<String, String> {
+/// Writes `contents` to `file`, readable only by its owner, in place of what
+/// is there. A crash leaves either the old contents or the new.
+fn replace_private(file: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let new = file.with_extension(format!("new-{}", std::process::id()));
+    let _ = std::fs::remove_file(&new);
+    write_new_private(&new, contents)?;
+    std::fs::rename(&new, file)
+}
+
+/// The certificates (DER) in `pem`, a CA file as the user has it.
+fn ca_certificates(pem: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let pem = std::str::from_utf8(pem).map_err(|_| "not a PEM certificate".to_string())?;
-    Ok(crate::fs_id(&pem_to_der(pem)?))
+    pem_to_ders(pem)
+}
+
+/// The name of a filesystem here, from the CA certificates that its servers
+/// chain to (`pem`, as the user has it). See `crate::fs_id`. Fails if they
+/// are for different filesystems.
+pub fn ca_id(pem: &[u8]) -> Result<String, String> {
+    let cas = ca_certificates(pem)?;
+    let id = crate::fs_id(&cas[0]);
+    if cas.iter().any(|ca| crate::fs_id(ca) != id) {
+        return Err("it holds the CAs of different filesystems".to_string());
+    }
+    Ok(id)
+}
+
+/// Checks `pem`, a CA that a new profile under `base` would trust. A
+/// certificate can name any filesystem (`crate::fs_id`), and pins are kept
+/// by that name. So if a profile here already has that filesystem, one of
+/// them must trust the certificate too.
+pub fn check_claimed_id(base: &Path, pem: &[u8]) -> Result<(), String> {
+    let new = ca_certificates(pem)?;
+    let Some(id) = new.iter().find_map(|ca| crate::named_fs_id(ca)) else {
+        return Ok(());
+    };
+    let mut known_by = None;
+    for name in Profile::list(base).map_err(|e| format!("cannot list profiles: {e}"))? {
+        let Ok(Profile { ca: Some(path), .. }) = Profile::load(base, &name) else {
+            continue;
+        };
+        let Some(have) = std::fs::read(&path)
+            .ok()
+            .and_then(|pem| ca_certificates(&pem).ok())
+        else {
+            continue;
+        };
+        if have.iter().any(|ca| crate::fs_id(ca) == id) {
+            if new.iter().all(|ca| have.contains(ca)) {
+                return Ok(());
+            }
+            known_by = Some(name);
+        }
+    }
+    match known_by {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "this says it is for the filesystem that profile {name} uses, but with a CA \
+             certificate that {name} doesn't trust. If the filesystem has a new one, run \
+             `raft5fs whoami --profile {name}` to learn it, then try again. If that doesn't \
+             help, ask whoever runs the filesystem"
+        )),
+    }
 }
 
 /// The default place for pins of other users' keys, for the filesystem
@@ -267,7 +327,33 @@ pub fn install_profile(
     profile.save_new(base, name)
 }
 
-/// Where profile `name` keeps its CA certificate.
+/// Makes profile `name` under `base` trust the CA certificates in `pem`
+/// instead of its own. They must be for the same filesystem.
+pub fn set_profile_ca(base: &Path, name: &str, pem: &[u8]) -> Result<(), String> {
+    let path = Profile::load(base, name)?
+        .ca
+        .ok_or_else(|| format!("profile {name} has no CA certificate (plaintext)"))?;
+    if path != profile_ca_path(base, name) {
+        return Err(format!(
+            "profile {name} uses {}, which raft5fs doesn't manage: replace that file yourself",
+            path.display()
+        ));
+    }
+    let io = |e| format!("cannot replace {}: {e}", path.display());
+    let old = std::fs::read(&path).map_err(io)?;
+    if ca_id(pem)? != ca_id(&old).map_err(|e| format!("{}: {e}", path.display()))? {
+        return Err(format!(
+            "that CA certificate is for another filesystem than profile {name}'s"
+        ));
+    }
+    let pem: String = ca_certificates(pem)?
+        .iter()
+        .map(|ca| der_to_pem(ca))
+        .collect();
+    replace_private(&path, pem.as_bytes()).map_err(io)
+}
+
+/// Where profile `name` keeps its CA certificates.
 pub fn profile_ca_path(base: &Path, name: &str) -> PathBuf {
     base.join("profiles").join(format!("{name}.ca.pem"))
 }
@@ -301,8 +387,10 @@ pub struct Context {
     pub servers: Vec<String>,
     pub tls: Option<ClientTlsConfig>,
     pub plaintext: bool,
-    /// The CA's id (`ca_id`), if there is a CA.
+    /// The filesystem's id (`ca_id`), if there is a CA.
     pub ca_id: Option<String>,
+    /// The CA file that `tls` trusts.
+    ca: Option<CaFile>,
     /// Where pins are kept. `None` keeps them in memory only.
     pub known_keys: Option<PathBuf>,
     pub cache_size: Option<String>,
@@ -311,6 +399,17 @@ pub struct Context {
     pub object_ca: Option<Vec<u8>>,
     /// Volumes this device does not index (`Profile::index_skip`).
     pub index_skip: Vec<String>,
+}
+
+/// The CA file that a `Context` trusts.
+#[derive(Debug, Clone)]
+struct CaFile {
+    path: PathBuf,
+    /// The certificates in it, in DER.
+    cas: Vec<Vec<u8>>,
+    server_name: Option<String>,
+    /// Whether it is a profile's own file, which raft5fs wrote.
+    ours: bool,
 }
 
 impl Context {
@@ -353,12 +452,21 @@ impl Context {
         if servers_needed && servers.is_empty() {
             return Err("which servers? Give --server (or use a profile)".to_string());
         }
-        let (tls, ca_id) = match &ca {
+        let (tls, ca_id, ca) = match &ca {
             Some(path) => {
                 let pem = std::fs::read(path)
                     .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
                 let id = ca_id(&pem).map_err(|e| format!("{}: {e}", path.display()))?;
-                (Some(tls_from_pem(pem, server_name.as_deref())), Some(id))
+                let file = CaFile {
+                    path: path.clone(),
+                    cas: ca_certificates(&pem)?,
+                    ours: chosen
+                        .as_ref()
+                        .is_some_and(|name| *path == profile_ca_path(base, name)),
+                    server_name: server_name.clone(),
+                };
+                let tls = tls_from_pem(pem, server_name.as_deref());
+                (Some(tls), Some(id), Some(file))
             }
             None if server_name.is_some() => {
                 return Err("--tls-server-name needs --ca".to_string());
@@ -368,7 +476,7 @@ impl Context {
                     "--ca is required (or --insecure-plaintext, for a throwaway setup)".to_string(),
                 );
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         let known_keys = o
             .known_keys
@@ -382,6 +490,7 @@ impl Context {
             tls,
             plaintext,
             ca_id,
+            ca,
             known_keys,
             cache_size: profile.cache_size,
             index_skip: profile.index_skip,
@@ -408,6 +517,71 @@ impl Context {
                      when this ends"
                 );
                 Ok(KnownKeys::in_memory())
+            }
+        }
+    }
+
+    /// Takes over `served`, the CA certificates that the servers said to
+    /// trust for them (`Remote::cas`). So when the filesystem moves to a new
+    /// CA, its users do nothing. The servers sent the list over a connection
+    /// that the profile's CA already vouches for.
+    ///
+    /// - Returns `None` if the profile trusts just these already.
+    /// - They must be for the same filesystem, and a server must answer with
+    ///   a certificate that they alone trust. Otherwise, nothing changes.
+    /// - They replace the profile's CA file. This also drops a CA that the
+    ///   filesystem no longer uses. Returns the new TLS settings.
+    /// - A CA file that raft5fs didn't write stays. The error says what to do.
+    pub async fn learn_cas(&self, served: &[Vec<u8>]) -> Result<Option<ClientTlsConfig>, String> {
+        let (Some(file), Some(id)) = (&self.ca, &self.ca_id) else {
+            return Ok(None);
+        };
+        if served.is_empty() || served == file.cas {
+            return Ok(None);
+        }
+        if served.iter().any(|ca| crate::fs_id(ca) != *id) {
+            return Err("the servers name a CA certificate of another filesystem".to_string());
+        }
+        if !file.ours {
+            return Err(format!(
+                "the filesystem is moving to a new CA certificate, so this will stop connecting: \
+                 get the new one from whoever runs it, and put it in {}",
+                file.path.display()
+            ));
+        }
+        let pem: String = served.iter().map(|ca| der_to_pem(ca)).collect();
+        let tls = tls_from_pem(pem.clone().into_bytes(), file.server_name.as_deref());
+        Remote::served_cas(
+            &self.servers,
+            self.credentials(String::new()),
+            Some(tls.clone()),
+        )
+        .await
+        .map_err(|e| format!("the filesystem's new CA certificate doesn't work yet: {e}"))?;
+        replace_private(&file.path, pem.as_bytes())
+            .map_err(|e| format!("cannot replace {}: {e}", file.path.display()))?;
+        eprintln!("learned the filesystem's new CA certificate from its servers");
+        Ok(Some(tls))
+    }
+
+    /// The TLS settings for a session that runs for long: asks the servers
+    /// for their CA certificates first, and learns them (`learn_cas`), so
+    /// that the session outlives a change of CA. `tls` if that fails; the
+    /// session's own connection then says why.
+    pub async fn lasting_tls(&self) -> Option<ClientTlsConfig> {
+        if self.ca.is_none() {
+            return self.tls.clone();
+        }
+        let credentials = self.credentials(String::new());
+        let served = Remote::served_cas(&self.servers, credentials, self.tls.clone())
+            .await
+            .unwrap_or_default();
+        match self.learn_cas(&served).await {
+            Ok(Some(tls)) => Some(tls),
+            Ok(None) => self.tls.clone(),
+            Err(e) => {
+                eprintln!("warning: {e}");
+                self.tls.clone()
             }
         }
     }

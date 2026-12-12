@@ -104,7 +104,7 @@ fn main() {
                 InviteSettings {
                     servers: vec![native_address.clone()],
                     tls_server_name: None,
-                    ca: ca.clone(),
+                    cas: vec![ca.clone()],
                 },
             )),
         );

@@ -555,7 +555,7 @@ pub fn serve_if_requested() {
             .with_invites(Some(InviteSettings {
                 servers: vec![format!("https://{listen}")],
                 tls_server_name: None,
-                ca: fs_ca_der(),
+                cas: vec![fs_ca_der()],
             }));
         if let Err(e) =
             raft5fs_server::serve(fs, listener, Some(server_tls()), std::future::pending()).await
