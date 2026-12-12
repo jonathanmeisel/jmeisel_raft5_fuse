@@ -253,6 +253,12 @@ else
     unput /etc/ssh/sshd_config.d/10-raft5fs.conf ssh
 fi
 
+# OpenSSH 9.0 and later offer a post-quantum key exchange first, so logins
+# stay secret even if X25519 is broken. An older one can't: say so.
+if ! ssh -Q kex 2>/dev/null | grep -qE '^(mlkem768x25519-sha256|sntrup761x25519-sha512(@openssh\.com)?)$'; then
+    say "warning: this node's OpenSSH ($(ssh -V 2>&1)) has no post-quantum key exchange; upgrade the OS (docs/admin/changing-algorithms.md)"
+fi
+
 # -- swap -------------------------------------------------------------------
 # A swap file, so a memory spike (a large backup, say) slows the node down
 # rather than getting a server killed. Low swappiness: used only under

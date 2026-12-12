@@ -120,6 +120,11 @@ render() {
     wg_ip=$(node_field "$node" 3)
     [[ -f $SECRETS/nodes/$node.pem ]] ||
         die "no certificate for $node: run ./certs.sh after adding it to cluster.conf"
+    local peer
+    for peer in $(node_names); do
+        [[ $peer == "$node" || -f $SECRETS/$(psk_file "$node" "$peer") ]] ||
+            die "no WireGuard preshared key for $node and $peer: run ./certs.sh"
+    done
     umask 077
     rm -rf "$dir"
     mkdir -p "$dir"/{bin,raft5,raft5fs,systemd,sbin,harden,web}
@@ -130,6 +135,10 @@ render() {
         cp "$SECRETS/nodes/$node.pem" "$dir/$d/node.pem"
         cp "$SECRETS/nodes/$node.key" "$dir/$d/node.key"
         cp "$SECRETS/internal-ca.pem" "$dir/$d/internal-ca.pem"
+        # During a CA change (certs.sh new-ca), the old CA stays trusted too.
+        if [[ -f $SECRETS/internal-ca.prev.pem ]]; then
+            cat "$SECRETS/internal-ca.prev.pem" >>"$dir/$d/internal-ca.pem"
+        fi
     done
     cp "$SECRETS/jwt.secret" "$dir/raft5/"
     cp "$SECRETS/fs.pem" "$SECRETS/fs.key" "$SECRETS/token.key" "$dir/raft5fs/"
@@ -176,6 +185,7 @@ render() {
             echo "[Peer]"
             echo "# $peer"
             echo "PublicKey = $(cat "$SECRETS/wg/$peer.pub")"
+            echo "PresharedKey = $(cat "$SECRETS/$(psk_file "$node" "$peer")")"
             echo "Endpoint = $public_ip:$WG_PORT"
             echo "AllowedIPs = $peer_wg_ip/32"
             echo "PersistentKeepalive = 25"

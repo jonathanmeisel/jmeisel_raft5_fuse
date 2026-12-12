@@ -33,6 +33,12 @@ Commit and push the cluster repo after every change.
 | CA | offline if you can (a USB drive); otherwise a separate file with its own passphrase, e.g. `~/.config/raft5fs/age/ca.age` | the CA keys and `operator/backup.key` | signing certificates; opening a backup |
 | recovery | a password manager (and paper); never on the laptop | everything | getting back in after losing the laptop or a passphrase |
 
+Make them with `age-keygen -pq` (age 1.3 or later): post-quantum
+identities (`age1pq1...`), whose secrets stay sealed even if X25519 is
+broken. Older `age1...` identities work too; [Changing
+algorithms](changing-algorithms.md#2-post-quantum-age-identities) replaces
+them.
+
 `eval "$(./unlock)"` decrypts the deploy identity once (one passphrase)
 into this shell's environment only. `eval "$(./unlock --ca <file>)"` adds
 the CA identity. The examples in these docs use `/media/usb/ca.age`; put
@@ -46,7 +52,9 @@ the path of yours in its place.
 | `nodes/<node>.pem`, `nodes/<node>.key.sops` | Each node's certificate, for its WireGuard address, signed by `internal-ca`. Used as the store node, by the filesystem server logging in to the store, and by the admin shell. | deploy | that node |
 | `fs-ca.pem`, `fs-ca.key.sops`, `fs-ca.srl` | The CA for the filesystem servers' public port. Users trust `fs-ca.pem`: it is in their invitations and profiles. | CA | `.pem` on every node |
 | `fs.pem`, `fs.key.sops`, `fs.san` | The filesystem servers' certificate, covering every node's public name and IP (`fs.san` records which). | deploy | every node |
+| `internal-ca.prev.pem` | Only during a CA change (`certs.sh new-ca`): the old store CA, still trusted. | — | every node, with `internal-ca.pem` |
 | `wg/<node>.key.sops`, `wg/<node>.pub` | Each node's WireGuard key pair. | deploy | that node's `wg0.conf`, and its peers' |
+| `wg/<a>+<b>.psk.key.sops` | The WireGuard preshared key of nodes `a` and `b`: it keeps their tunnel secret even if Curve25519 is broken. | deploy | both nodes' `wg0.conf` |
 | `jwt.secret.sops` | Signs the store's login tokens. | deploy | every node (raft5-server) |
 | `token.key.sops` | Signs users' sessions on the filesystem servers. Anyone holding it can act as any user (though still not read anything). | deploy | every node (raft5fs-server) |
 | `admin.pw.sops` | The store administrator's password, for `admin-shell.sh`. | deploy | only on the first node, while bootstrapping |
@@ -60,7 +68,8 @@ the path of yours in its place.
 
 `.sops.yaml` decides each file's identities by its path. `certs.sh`
 writes the certificates, keys, `jwt.secret`, `token.key` and the
-passwords. You add the bucket keys and the operator key yourself.
+passwords. New CAs are ML-DSA-65 unless `CERT_KEY=ec` in `cluster.conf`;
+[Changing algorithms](changing-algorithms.md) has how to replace keys. You add the bucket keys and the operator key yourself.
 
 ## Handling secrets
 
@@ -115,7 +124,7 @@ For example, on a new laptop:
 
    ```sh
    mkdir -p -m 700 ~/.config/raft5fs/age
-   age-keygen | age -p >~/.config/raft5fs/age/deploy.age     # a new deploy passphrase
+   age-keygen -pq | age -p >~/.config/raft5fs/age/deploy.age  # a new deploy passphrase
    age -d ~/.config/raft5fs/age/deploy.age | age-keygen -y   # its public key
    ```
 
@@ -144,8 +153,13 @@ and the leaked identity still opens those. So also change the secrets it
 could open:
 
 - certificates: `./certs.sh renew`;
-- passwords: `./secrets.sh edit`, and change them in the store;
-- bucket keys: new keys from your provider.
+- WireGuard keys: `./certs.sh rotate-wg`;
+- `jwt.secret` and `token.key`: `./certs.sh rotate-secrets`;
+- bucket keys: new keys from your provider;
+- store passwords: see [Store passwords](changing-algorithms.md#store-passwords).
+
+[Changing algorithms](changing-algorithms.md#3-wireguard-preshared-keys-and-new-secrets)
+has the order, and how to install them.
 
 Then reinstall. The same goes for the recovery key itself: if it leaks,
 make a new one, put it in `.sops.yaml`, and run `./secrets.sh updatekeys`

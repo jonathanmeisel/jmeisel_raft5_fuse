@@ -50,6 +50,8 @@ Users reach the filesystem in three ways:
 - [Cluster deployment](admin/cluster-setup.md): the `deploy/` scripts.
 - [Cluster secrets](admin/secrets.md): the cluster repo, age identities,
   the recovery key.
+- [Changing algorithms](admin/changing-algorithms.md): post-quantum keys,
+  replacing keys that may have leaked.
 - [Day-to-day operations](admin/operations.md): status, reboots, settings,
   nodes, certificates.
 - [Users and capabilities](admin/users.md)
