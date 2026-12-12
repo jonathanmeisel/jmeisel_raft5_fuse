@@ -2301,15 +2301,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "itertools"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
-dependencies = [
- "either",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3368,7 +3359,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6e4d69d0fa3e7f6f9cf6b53a0e83e4fc99ba3586f65ce166cff30bd13bb4ad2"
 dependencies = [
  "heck",
- "itertools 0.15.0",
+ "itertools",
  "log",
  "multimap",
  "petgraph",
@@ -3389,7 +3380,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3502,13 +3493,14 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "raft5-client"
 version = "0.1.0"
-source = "git+https://github.com/jonathanmeisel/jmeisel_raft5#8648a06da519ff45e129d87b0d118dac4098cc9b"
+source = "git+https://github.com/jonathanmeisel/jmeisel_raft5#1059ca292e6b0a59e72a69965da9f71f985d8603"
 dependencies = [
  "clap",
  "env_logger",
  "log",
  "raft5-shared",
  "rpassword",
+ "rustls",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -3517,7 +3509,7 @@ dependencies = [
 [[package]]
 name = "raft5-server"
 version = "0.1.0"
-source = "git+https://github.com/jonathanmeisel/jmeisel_raft5#8648a06da519ff45e129d87b0d118dac4098cc9b"
+source = "git+https://github.com/jonathanmeisel/jmeisel_raft5#1059ca292e6b0a59e72a69965da9f71f985d8603"
 dependencies = [
  "argon2 0.6.0",
  "base64 0.22.1",
@@ -3532,6 +3524,7 @@ dependencies = [
  "postcard",
  "prost",
  "raft5-shared",
+ "rustls",
  "serde",
  "serde_bytes",
  "sha2 0.10.9",
@@ -3549,7 +3542,7 @@ dependencies = [
 [[package]]
 name = "raft5-shared"
 version = "0.1.0"
-source = "git+https://github.com/jonathanmeisel/jmeisel_raft5#8648a06da519ff45e129d87b0d118dac4098cc9b"
+source = "git+https://github.com/jonathanmeisel/jmeisel_raft5#1059ca292e6b0a59e72a69965da9f71f985d8603"
 dependencies = [
  "prost",
  "tonic",
@@ -3985,7 +3978,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2964d0cf57a3e7a06e8183d14a8b527195c706b7983549cd5462d5aa3747438f"
 dependencies = [
  "either",
- "itertools 0.14.0",
+ "itertools",
  "rayon",
 ]
 
@@ -4978,7 +4971,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -5107,7 +5100,7 @@ dependencies = [
  "esaxx-rs",
  "fancy-regex",
  "getrandom 0.3.4",
- "itertools 0.14.0",
+ "itertools",
  "log",
  "macro_rules_attribute",
  "monostate",
